@@ -33,4 +33,4 @@
     - id: martelo-browser-interno
       name: '@martelo/dsh-browser-interno'
       config:
-        headless: false
+        headless: true
