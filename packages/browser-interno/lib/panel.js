@@ -122,6 +122,12 @@ export function createPanelHandler(browser                 , config             
           return
         }
         send('state', { running: true, ...(await page.state()) })
+        // about:blank estático não gera frame de screencast: manda um
+        // screenshot inicial para a aba nunca ficar em "Abrindo a aba…".
+        try {
+          const shot = await page.screenshot()
+          send('frame', { data: shot, metadata: { deviceWidth: 1280, deviceHeight: 800 } })
+        } catch { /* screencast segue */ }
         const stop = await page.startScreencast(
           (frame                 ) => send('frame', frame),
           { quality: config.screencastQuality },
