@@ -6,7 +6,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./src/*": "./src/*",
-    "./client": "./lib/client/index.js",
+    "./client": "./lib/client.js",
     "./panel": "./lib/panel.js"
   },
   "files": [
@@ -27,7 +27,7 @@
     }
   },
   "type": "module",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "dsh": {
     "bundle": {
       "patch": [

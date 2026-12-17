@@ -46,6 +46,13 @@ npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 
 ## Estado honesto
 
+- v0.3.4 corrige o carregamento do client do navegador: o client-modules
+  do dsh serve `lib/client.js` e exige registro via
+  `window.__ModuleLoader__.load({ id, factory })`; o nosso era ESM solto e
+  falhava com "loaded without registering". O build agora empacota painel +
+  registro nesse formato (react via `require` da tabela de módulos), com
+  teste que replica o carregamento num sandbox.
+
 - v0.3.3 vendoriza a costura `ctx.browserUse`
   (`packages/browser-use-seam`, implementação própria do contrato lido no
   DeepSeek Harness, MIT): a versão publicada de

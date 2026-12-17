@@ -13,6 +13,8 @@ for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
   rmSync(lib, { recursive: true, force: true })
   for (const file of readdirSync(src, { recursive: true })) {
     if (!String(file).endsWith('.ts')) continue
+    // src/client vira lib/client.js (bundle __ModuleLoader__) abaixo, não ESM solto.
+    if (pkg === 'browser-interno' && String(file).startsWith('client/')) continue
     const code = readFileSync(join(src, file), 'utf8')
     const js = stripTypeScriptTypes(code).replace(/(from\s+['"][^'"]+)\.ts(['"])/g, '$1.js$2')
     const out = join(lib, relative(src, join(src, file)).replace(/\.ts$/, '.js'))
@@ -20,4 +22,43 @@ for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
     writeFileSync(out, js)
   }
   console.log(`lib gerado: packages/${pkg}/lib`)
+}
+
+// Client do navegador: o client-modules do dsh serve lib/client.js e exige
+// registro via window.__ModuleLoader__.load({ id, factory }) — arquivo ESM
+// solto "loaded without registering" (erro real 17/12/2026). Formato oficial:
+// packages/client/tsdown.client.ts + fixture demo-composer-shortcuts/client.js
+// do fork. Empacotamos painel+registro num factory só; react vem do require
+// injetado (baseline da tabela de módulos, PLATFORM_MODULES).
+{
+  const clientSrc = join(root, 'packages/browser-interno/src/client')
+  const strip = (file) => stripTypeScriptTypes(readFileSync(join(clientSrc, file), 'utf8'))
+  const panel = strip('BrowserPanel.ts')
+    .replace(/^import \{ createElement as h, useEffect, useRef, useState \} from 'react'$/m,
+      "const { createElement: h, useEffect, useRef, useState } = require('react')")
+    .replace(/^export function BrowserPanel/m, 'function BrowserPanel')
+  const register = strip('register.ts').replace(/^export function registerBrowserView/m, 'function registerBrowserView')
+  for (const [label, code] of [['BrowserPanel', panel], ['register', register]]) {
+    if (/^(import|export)\s/m.test(code)) throw new Error(`client bundle: ${label} ainda tem import/export ESM`)
+  }
+  const bundle = `// Gerado por scripts/build.mjs — não editar. Registro no formato do
+// client-modules do dsh: __ModuleLoader__.load({ id, factory(require) }).
+window.__ModuleLoader__.load({
+  id: '@martelo/dsh-browser-interno',
+  factory(require) {
+${panel}
+${register}
+    return {
+      name: 'martelo-browser-interno-client',
+      inject: ['slots'],
+      BrowserPanel,
+      apply(ctx, config = {}) {
+        registerBrowserView(ctx, { panelBase: 'http://127.0.0.1:4317', panelToken: 'martelo-local', ...config }, (props) => BrowserPanel(props))
+      },
+    }
+  },
+})
+`
+  writeFileSync(join(root, 'packages/browser-interno/lib/client.js'), bundle)
+  console.log('client bundle gerado: packages/browser-interno/lib/client.js')
 }

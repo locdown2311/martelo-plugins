@@ -26,10 +26,11 @@ for (const [label, mod, inject] of [
   })
 }
 
-test('client: sem default e inject slots (checagem estática, importa react)', () => {
-  const code = readFileSync(new URL('../packages/browser-interno/lib/client/index.js', import.meta.url), 'utf8')
-  assert.doesNotMatch(code, /^export default/m)
-  assert.match(code, /export const inject = \['slots'\]/)
+test('client: bundle registra via __ModuleLoader__ (não ESM solto)', () => {
+  const code = readFileSync(new URL('../packages/browser-interno/lib/client.js', import.meta.url), 'utf8')
+  assert.match(code, /window\.__ModuleLoader__\.load\(\{/)
+  assert.match(code, /id: '@martelo\/dsh-browser-interno'/)
+  assert.doesNotMatch(code, /^(import|export)\s/m)
 })
 
 // Contexto que imita a guarda do Cordis: get/set de serviço sem
