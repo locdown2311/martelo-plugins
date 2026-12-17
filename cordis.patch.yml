@@ -14,6 +14,7 @@
               nim: true
               models:
                 - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
+                - { id: qwen/qwen4-35b-a3b, contextWindow: 131072 }
                 - { id: nvidia/nemotron-3.5-decision-8b, contextWindow: 131072 }
                 - { id: thinkingmachines/inkling-2-mini, contextWindow: 131072 }
                 - { id: thinkingmachines/inkling-2-small, contextWindow: 131072 }
