@@ -9,6 +9,7 @@
             keys:
               - { ref: NVIDIA_API_KEY_1, rpm: 40 }
               - { ref: NVIDIA_API_KEY_2, rpm: 40 }
+              - { ref: NVIDIA_API_KEY_3, rpm: 40 }
             adapter:
               nim: true
               models:
