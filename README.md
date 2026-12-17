@@ -10,6 +10,8 @@ fork continua sincronizável com o upstream, que está em developer preview.
 | [`@martelo/dsh-llm-key-rotation`](packages/llm-key-rotation) | Rotação de chaves entre contas no caminho real: adaptador OpenAI-compatível próprio (NIM e derivados), rodízio por disparo, teto 40/min por chave, fila, troca em 429, medidor somando tudo | adaptador em `ctx.llm` + `agent/request-error` |
 | [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno com painel ao vivo: Chromium/Edge próprio, perfil persistente, aba por conversa, ferramentas `browser_*`, screencast + "assumir o mouse" | `ctx.browserUse` (costura vendorizada `@martelo/dsh-browser-use-seam`, incluída no bundle)  + `ctx.tools` + aba React no slot `conversation.view` |
 
+**[Novidades da versão 0.3.12 e orientações de atualização](CHANGELOG.md)**
+
 ## Instalar no dsh
 
 No gerenciador de plugins do dsh, instale pela URL do repositório:
@@ -23,19 +25,16 @@ que monta os dois plugins de uma vez, já com configuração padrão. Cada
 pacote em `packages/*` também é bundle próprio, instalável separado pelo
 subdiretório (`.../martelo-plugins#path:packages/llm-key-rotation`).
 
-Depois de instalar, configure:
+Depois de instalar, cadastre as chaves de cada conta no cofre ou ambiente
+do Harness. O bundle usa as referências `NVIDIA_API_KEY_1`, `NVIDIA_API_KEY_2`
+e `NVIDIA_API_KEY_3`. Ajuste a lista `keys` da rota `nim` às contas disponíveis.
+Consulte o [guia de modelos](packages/llm-key-rotation/README.md) para configurar
+visão, raciocínio e janela de contexto.
 
-1. **Chaves NIM**: cadastre as credenciais `NVIDIA_API_KEY_1` e
-   `NVIDIA_API_KEY_2` (uma por conta) no cofre/ambiente do dsh — o bundle
-   só conhece as **referências**, nunca o valor. Para mais contas, edite
-   as `keys` da rota `nim` no patch do perfil (teto padrão 40/min por
-   chave) e os `models` que você usa.
-2. **Painel do navegador**: sobe em `127.0.0.1:4317` com token local
-   `martelo-local` (só localhost; troque `panelToken` no patch se quiser).
-   A aba **Navegador** aparece na conversa.
-
-Segredo nunca vai em arquivo: a rotação só conhece referências de
-credencial (`apiKeyEnv`/seam de credenciais do dsh), nunca o valor da chave.
+Abra a aba **Navegador** na conversa. O painel usa a rota autenticada
+`/martelo-panel` do Harness. O perfil padrão dispensa porta e token adicionais.
+O [guia do navegador](packages/browser-interno/README.md) explica como assumir
+o controle, capturar imagens e gravar a aba.
 
 ## Desenvolvimento
 

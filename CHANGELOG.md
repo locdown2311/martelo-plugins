@@ -1,0 +1,29 @@
+# Histórico de versões
+
+## [0.3.12](https://github.com/locdown2311/martelo-plugins/compare/177420e...v0.3.12) — 17/12/2026
+
+### NVIDIA NIM
+
+- O Qwen4 35B agora usa apenas `chat_template_kwargs.enable_thinking`. Isso corrige o erro `Invalid request` com raciocínio ligado. O seletor mostra On e Off e mantém o identificador `medium` para sessões anteriores.
+- Os 16 modelos do bundle têm perfis de raciocínio, visão e ferramentas. Nove aceitam imagens. Decision e Riva não recebem declarações de ferramentas.
+- O adaptador lê os anexos pelo serviço do Harness e preserva a imagem quando uma resposta 429 exige trocar de conta.
+- O plugin consulta a janela de contexto no catálogo da NVIDIA e nas fichas do Build. Se a consulta falhar, usa os limites locais. Valores explícitos de `contextWindow` têm prioridade.
+- Erros 400 recebidos durante uma transmissão HTTP 200 passam a ser identificados como requisições inválidas.
+
+### Navegador interno
+
+- O painel e o agente usam a mesma aba por conversa. Janelas separadas em modo headless corrigem o timeout na captura de abas em segundo plano.
+- O painel mostra o cursor do agente, oferece histórico de navegação e bloqueia novas ações do agente durante o controle manual.
+- O clique verifica se o alvo está visível. As ferramentas `browser_hover` e `browser_scroll` permitem abrir menus e rolar a página.
+- `browser_screenshot` salva um PNG da área visível ou da página inteira e retorna o caminho local em vez de base64. `browser_record` grava a aba em WebM sem áudio por até dez minutos. O cursor sobreposto pelo painel fica fora dos arquivos.
+
+### Ao atualizar
+
+- Para habilitar o contexto automático em perfis antigos, remova o valor fixo de `contextWindow` dos modelos desejados. Se o esforço salvo não existir mais, selecione uma opção disponível para o modelo.
+- As capturas ficam em `~/Martelo/Capturas` no computador que executa o Harness. Use `captureDir` para escolher outra pasta.
+
+Consulte os guias de [modelos NVIDIA](packages/llm-key-rotation/README.md) e do [navegador](packages/browser-interno/README.md).
+
+## [0.3.11](https://github.com/locdown2311/martelo-plugins/commit/177420e) — 17/12/2026
+
+- Inclusão de `qwen/qwen4-35b-a3b` na rota NIM e sincronização da versão dos quatro manifestos.
