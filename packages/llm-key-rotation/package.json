@@ -17,16 +17,8 @@
   "license": "MIT",
   "main": "lib/index.js",
   "name": "@martelo/dsh-llm-key-rotation",
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "*"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/cordis": {
-      "optional": true
-    }
-  },
   "type": "module",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "dsh": {
     "bundle": {
       "patch": [

@@ -19,19 +19,15 @@
   "main": "lib/index.js",
   "name": "@martelo/dsh-browser-interno",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "*",
     "react": "*"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/cordis": {
-      "optional": true
-    },
     "react": {
       "optional": true
     }
   },
   "type": "module",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "dsh": {
     "bundle": {
       "patch": [
@@ -44,6 +40,6 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/dsh-browser-use": "*"
+    "@martelo/dsh-browser-use-seam": "file:../browser-use-seam"
   }
 }

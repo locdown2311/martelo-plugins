@@ -1,0 +1,27 @@
+{
+  "description": "Costura ctx.browserUse vendorizada (registro exclusivo de provedor) para o DeepSeek Harness, sem dependência de registro.",
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml"
+      ]
+    }
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./src/*": "./src/*"
+  },
+  "files": [
+    "lib",
+    "src",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "license": "MIT",
+  "main": "lib/index.js",
+  "name": "@martelo/dsh-browser-use-seam",
+  "type": "module",
+  "version": "0.3.3"
+}

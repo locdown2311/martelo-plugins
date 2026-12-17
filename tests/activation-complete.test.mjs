@@ -1,7 +1,7 @@
 // Ativação completa sem pending (erro real v0.3.1: browser-interno pending
 // waiting for service browserUse — a costura não está no perfil web padrão;
-// padrão oficial é montar as duas entries juntas, README do
-// browser-use-playwright-mcp). Simula o Loader: serviços do perfil web
+// padrão oficial é montar as duas entries juntas; a costura é
+// vendorizada porque a publicada é incompatível com o DSH 0.3.0-rc.3). Simula o Loader: serviços do perfil web
 // padrão (base+web-app: llm, tools, credentials, slots) + rows do nosso
 // bundle; entry só ativa se todo inject tiver provedor. Nenhum pending.
 import { test } from 'node:test'
@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as rotation from '../packages/llm-key-rotation/lib/index.js'
 import * as browser from '../packages/browser-interno/lib/index.js'
+import * as seam from '../packages/browser-use-seam/lib/index.js'
 
 const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 const browserPatch = readFileSync(new URL('../packages/browser-interno/cordis.patch.yml', import.meta.url), 'utf8')
@@ -16,12 +17,12 @@ const rows = [...patch.matchAll(/- id: (\S+)\n\s+name: '([^']+)'/g)].map(m => ({
 
 // Serviço que cada row conhecida provê (super(ctx, '<nome>') / provide).
 const PROVIDES = {
-  '@deepseek-ai/dsh-browser-use': ['browserUse'],
+  '@martelo/dsh-browser-use-seam': ['browserUse'],
   '@martelo/dsh-llm-key-rotation': ['marteloKeyRotation'],
   '@martelo/dsh-browser-interno': ['marteloBrowserInterno', 'marteloBrowserPanel'],
 }
 const INJECTS = {
-  '@deepseek-ai/dsh-browser-use': [],
+  '@martelo/dsh-browser-use-seam': seam.inject,
   '@martelo/dsh-llm-key-rotation': rotation.inject,
   '@martelo/dsh-browser-interno': browser.inject,
 }
@@ -29,14 +30,14 @@ const INJECTS = {
 // dsh-tools, dsh-credentials-local, dsh-client-ui-slots. Sem browserUse.
 const PROFILE = ['llm', 'tools', 'credentials', 'slots']
 
-test('bundle inclui a costura browserUse antes do provedor (padrão oficial)', () => {
-  const seam = rows.findIndex(r => r.name === '@deepseek-ai/dsh-browser-use')
+test('bundle inclui a costura vendorizada antes do provedor', () => {
+  const seam = rows.findIndex(r => r.name === '@martelo/dsh-browser-use-seam')
   const provider = rows.findIndex(r => r.name === '@martelo/dsh-browser-interno')
-  assert.ok(seam >= 0, 'row @deepseek-ai/dsh-browser-use ausente do bundle')
+  assert.ok(seam >= 0, 'row da costura vendorizada ausente do bundle')
   assert.ok(seam < provider)
-  assert.match(browserPatch, /@deepseek-ai\/dsh-browser-use/)
+  assert.match(browserPatch, /@martelo\/dsh-browser-use-seam/)
   const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.ok(root.dependencies['@deepseek-ai/dsh-browser-use'], 'dependência da costura não declarada')
+  assert.ok(root.dependencies['@martelo/dsh-browser-use-seam'], 'dependência da costura não declarada')
 })
 
 test('Loader simulado: todas as entries ativam, nenhum pending', () => {

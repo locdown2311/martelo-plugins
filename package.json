@@ -7,10 +7,10 @@
   "name": "martelo-plugins",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-interno/tests/*.test.ts tests/*.test.mjs"
+    "test": "node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-use-seam/tests/*.test.ts packages/browser-interno/tests/*.test.ts tests/*.test.mjs"
   },
   "type": "module",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "workspaces": [
     "packages/*"
   ],
@@ -24,13 +24,14 @@
     "lib",
     "cordis.patch.yml",
     "packages/llm-key-rotation",
+    "packages/browser-use-seam",
     "packages/browser-interno",
     "README.md"
   ],
   "dependencies": {
     "@martelo/dsh-llm-key-rotation": "file:packages/llm-key-rotation",
-    "@martelo/dsh-browser-interno": "file:packages/browser-interno",
-    "@deepseek-ai/dsh-browser-use": "*"
+    "@martelo/dsh-browser-use-seam": "file:packages/browser-use-seam",
+    "@martelo/dsh-browser-interno": "file:packages/browser-interno"
   },
   "dsh": {
     "bundle": {

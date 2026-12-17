@@ -7,7 +7,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-for (const pkg of ['llm-key-rotation', 'browser-interno']) {
+for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
   const src = join(root, 'packages', pkg, 'src')
   const lib = join(root, 'packages', pkg, 'lib')
   rmSync(lib, { recursive: true, force: true })

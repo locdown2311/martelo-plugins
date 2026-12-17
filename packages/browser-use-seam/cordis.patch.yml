@@ -1,0 +1,3 @@
+- insert:
+    - id: browser-use
+      name: '@martelo/dsh-browser-use-seam'
