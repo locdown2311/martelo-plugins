@@ -36,10 +36,16 @@
     },
     "client": {
       "platform": "web",
-      "inject": []
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "dependencies": {
     "@martelo/dsh-browser-use-seam": "file:../browser-use-seam"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
   }
 }

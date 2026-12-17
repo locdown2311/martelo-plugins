@@ -360,7 +360,7 @@ export class RotatingOpenAiAdapter {
       const secret = await this.deps.resolveCredential(ref)
       if (!secret) {
         const { rotate } = this.deps.rotation.recordFailure(options.provider, ref, 'MISSING_CREDENTIAL')
-        lastError = new AdapterError(`credencial "${ref}" não resolvida`, 'MISSING_CREDENTIAL')
+        lastError = new AdapterError(`credencial "${ref}" não resolvida — cadastre ${ref} no cofre de credenciais do dsh ou na variável de ambiente ${ref}`, 'MISSING_CREDENTIAL')
         if (rotate && attempts < maxAttempts) continue
         throw lastError
       }

@@ -49,11 +49,15 @@ window.__ModuleLoader__.load({
 ${panel}
 ${register}
     return {
-      name: 'martelo-browser-interno-client',
       inject: ['slots'],
       BrowserPanel,
       apply(ctx, config = {}) {
-        registerBrowserView(ctx, { panelBase: 'http://127.0.0.1:4317', panelToken: 'martelo-local', ...config }, (props) => BrowserPanel(props))
+        const read = (key) => {
+          const value = config?.[key]
+          const resolved = value && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
+          return typeof resolved === 'string' && resolved ? resolved : undefined
+        }
+        registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => BrowserPanel(props))
       },
     }
   },

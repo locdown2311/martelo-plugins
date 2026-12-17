@@ -20,7 +20,7 @@ function panelPointToPage(point: { offsetX: number; offsetY: number }, rendered:
 }
 
 export interface BrowserPanelProps {
-  /** Base do canal local, ex.: http://127.0.0.1:4317 */
+  /** Base do canal; vazio = rota /martelo-panel na mesma origem do dsh. */
   panelBase: string
   /** Token do canal (config do plugin client). */
   panelToken: string
@@ -55,7 +55,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
 
   useEffect(() => {
     const source = new EventSource(
-      `${panelBase}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`,
+      `${panelBase || '/martelo-panel'}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`,
     )
     source.addEventListener('frame', (event) => {
       setFrame(JSON.parse((event as MessageEvent).data) as ScreencastFrame)
@@ -71,7 +71,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
   }, [panelBase, panelToken, session])
 
   const post = async (path: string, body: Record<string, unknown>) => {
-    const response = await fetch(`${panelBase}${path}`, {
+    const response = await fetch(`${panelBase || '/martelo-panel'}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-martelo-panel-token': panelToken },
       body: JSON.stringify({ session, ...body }),

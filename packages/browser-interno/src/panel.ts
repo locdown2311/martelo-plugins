@@ -42,8 +42,16 @@ function authorized(req: IncomingMessage, url: URL, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-function json(res: ServerResponse, status: number, value: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*' })
+// CORS só para origem loopback (a GUI do dsh); nunca '*': com token fixo
+// publicado isso deixava qualquer site POSTar input. Na rota do webServer
+// (mesma origem) nem CORS é necessário.
+function corsOrigin(req: IncomingMessage): string | undefined {
+  const origin = req.headers.origin
+  return origin && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin) ? origin : undefined
+}
+function json(req: IncomingMessage, res: ServerResponse, status: number, value: unknown): void {
+  const origin = corsOrigin(req)
+  res.writeHead(status, { 'content-type': 'application/json', ...(origin ? { 'access-control-allow-origin': origin, vary: 'origin' } : {}) })
   res.end(JSON.stringify(value))
 }
 
@@ -53,28 +61,38 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   return raw ? JSON.parse(raw) as Record<string, unknown> : {}
 }
 
-export function startPanelServer(browser: InternalBrowser, config: PanelConfig = {}): Promise<PanelHandle> {
+export interface PanelHandler {
+  handler(req: IncomingMessage, res: ServerResponse): Promise<void>
+  token: string
+  close(): Promise<void>
+}
+
+/** Handler do painel, para montar na rota do webServer do dsh (mesma origem,
+ * auth do próprio dsh, sem porta/token próprios) ou em servidor standalone. */
+export function createPanelHandler(browser: InternalBrowser, config: PanelConfig & { requireToken?: boolean } = {}): PanelHandler {
   const token = config.panelToken ?? randomBytes(24).toString('hex')
   const stops = new Set<() => Promise<void>>()
-
-  const server: Server = createServer(async (req, res) => {
+  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname.startsWith('/martelo-panel/')) url.pathname = '/panel/' + url.pathname.slice('/martelo-panel/'.length)
     if (req.method === 'OPTIONS') {
+      const origin = corsOrigin(req)
+      if (!origin) { res.writeHead(403); res.end(); return }
       res.writeHead(204, {
-        'access-control-allow-origin': '*',
+        'access-control-allow-origin': origin,
         'access-control-allow-headers': 'content-type, x-martelo-panel-token',
         'access-control-allow-methods': 'GET, POST, OPTIONS',
       })
       res.end()
       return
     }
-    if (!authorized(req, url, token)) return json(res, 401, { error: 'token inválido' })
+    if (config.requireToken !== false && !authorized(req, url, token)) return json(req, res, 401, { error: 'token inválido' })
     try {
       const session = String(url.searchParams.get('session') ?? 'default')
       if (req.method === 'GET' && url.pathname === '/panel/state') {
-        if (!browser.running) return json(res, 200, { running: false, url: '', title: '', viewport: { width: 1280, height: 800 } })
+        if (!browser.running) return json(req, res, 200, { running: false, url: '', title: '', viewport: { width: 1280, height: 800 } })
         const state = await (await browser.page(session)).state()
-        return json(res, 200, { running: true, ...state })
+        return json(req, res, 200, { running: true, ...state })
       }
       if (req.method === 'GET' && url.pathname === '/panel/frames') {
         const page = await browser.page(session)
@@ -82,7 +100,7 @@ export function startPanelServer(browser: InternalBrowser, config: PanelConfig =
           'content-type': 'text/event-stream',
           'cache-control': 'no-cache',
           connection: 'keep-alive',
-          'access-control-allow-origin': '*',
+          ...(corsOrigin(req) ? { 'access-control-allow-origin': corsOrigin(req) } : {}),
         })
         const send = (event: string, value: unknown) => {
           if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
@@ -100,7 +118,7 @@ export function startPanelServer(browser: InternalBrowser, config: PanelConfig =
         const body = await readBody(req)
         const page = await browser.page(String(body['session'] ?? 'default'))
         await page.navigate(String(body['url'] ?? ''))
-        return json(res, 200, { ok: true, ...(await page.state()) })
+        return json(req, res, 200, { ok: true, ...(await page.state()) })
       }
       if (req.method === 'POST' && url.pathname === '/panel/input') {
         const body = await readBody(req)
@@ -125,16 +143,29 @@ export function startPanelServer(browser: InternalBrowser, config: PanelConfig =
             modifiers,
           })
         } else {
-          return json(res, 400, { error: 'kind inválido (mouse|key|wheel)' })
+          return json(req, res, 400, { error: 'kind inválido (mouse|key|wheel)' })
         }
-        return json(res, 200, { ok: true })
+        return json(req, res, 200, { ok: true })
       }
-      return json(res, 404, { error: 'rota desconhecida' })
+      return json(req, res, 404, { error: 'rota desconhecida' })
     } catch (error) {
-      return json(res, 500, { error: (error as Error).message })
+      return json(req, res, 500, { error: (error as Error).message })
     }
-  })
+  }
 
+  return {
+    handler,
+    token,
+    async close() {
+      for (const stop of stops) await stop().catch(() => undefined)
+      stops.clear()
+    },
+  }
+}
+
+export function startPanelServer(browser: InternalBrowser, config: PanelConfig = {}): Promise<PanelHandle> {
+  const panel = createPanelHandler(browser, config)
+  const server: Server = createServer(panel.handler)
   return new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(config.panelPort ?? 0, '127.0.0.1', () => {
@@ -142,10 +173,9 @@ export function startPanelServer(browser: InternalBrowser, config: PanelConfig =
       const port = typeof address === 'object' && address ? address.port : 0
       resolve({
         port,
-        token,
+        token: panel.token,
         async close() {
-          for (const stop of stops) await stop().catch(() => undefined)
-          stops.clear()
+          await panel.close()
           await new Promise<void>((r) => server.close(() => r()))
         },
       })

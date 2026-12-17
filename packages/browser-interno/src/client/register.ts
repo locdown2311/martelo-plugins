@@ -10,8 +10,8 @@
  */
 
 export interface ClientConfig {
-  panelBase: string
-  panelToken: string
+  panelBase?: string
+  panelToken?: string
   session?: string
   order?: number
 }
@@ -19,7 +19,7 @@ export interface ClientConfig {
 interface ClientContext {
   slots: {
     inject(slot: string, register: () => unknown): unknown
-    register(entry: Record<string, unknown>): unknown
+    register(entry: Record<string, unknown>, component: unknown): unknown
   }
   effect(fn: () => (() => void) | Promise<void>, label?: string): unknown
   [key: string]: unknown
@@ -31,18 +31,16 @@ export function registerBrowserView(
   config: ClientConfig,
   component: (props: { panelBase: string; panelToken: string; session: string }) => unknown,
 ): void {
-  if (!config?.panelBase || !config?.panelToken) {
-    throw new Error('browser-interno client: configure panelBase e panelToken (canal local do host)')
-  }
+  // Componente é o 2º argumento do register (ui-renderer registry), não
+  // dentro das options. panelBase vazio = mesma origem (rota do webServer).
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'martelo-browser',
     order: config.order ?? 45,
     label: () => 'Navegador',
-    component: () => component({
-      panelBase: config.panelBase,
-      panelToken: config.panelToken,
-      session: config.session ?? 'default',
-    }),
-  }))
+  }, () => component({
+    panelBase: config.panelBase ?? '',
+    panelToken: config.panelToken ?? '',
+    session: config.session ?? 'default',
+  })))
 }

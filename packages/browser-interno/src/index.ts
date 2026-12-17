@@ -15,7 +15,7 @@
 
 import { InternalBrowser, validateConfig } from './core.ts'
 import type { BrowserConfig } from './core.ts'
-import { startPanelServer } from './panel.ts'
+import { createPanelHandler, startPanelServer } from './panel.ts'
 import type { PanelConfig, PanelHandle } from './panel.ts'
 
 export * from './core.ts'
@@ -35,7 +35,7 @@ interface ToolDefinition {
     schema: Record<string, unknown>
     render(args: unknown, value: Record<string, unknown>): { type: 'text'; text: string }[]
   }
-  execute(args: Record<string, unknown>): Promise<Record<string, unknown>>
+  execute(args: Record<string, unknown>, exec?: { signal?: AbortSignal }): Promise<Record<string, unknown>>
 }
 
 const jsonOutput: ToolDefinition['output'] = {
@@ -123,7 +123,14 @@ export function tools(browser: InternalBrowser): ToolDefinition[] {
       },
     },
   ]
-  return defs.map((def) => ({ ...def, output: jsonOutput }))
+  return defs.map((def) => ({
+    ...def,
+    output: jsonOutput,
+    async execute(args: Record<string, unknown>, exec?: { signal?: AbortSignal }) {
+      if (exec?.signal?.aborted) throw new Error(`${def.name}: cancelado`)
+      return def.execute(args)
+    },
+  }))
 }
 
 /** Registra o provedor na costura `ctx.browserUse` e as ferramentas `browser_*`. */
@@ -131,22 +138,47 @@ export function apply(ctx: PluginContext, config: Config = {}): InternalBrowser 
   validateConfig(config)
   const browser = new InternalBrowser(config)
   const release = ctx.browserUse.register('martelo-browser-interno')
-  for (const tool of tools(browser)) ctx.tools.register(tool)
+  for (const tool of tools(browser)) {
+    try { ctx.tools.register(tool) } catch (error) {
+      ctx.logger?.info?.(`browser-interno: ferramenta ${tool.name} não registrada (${(error as Error).message})`)
+    }
+  }
   const releaseInterno = ctx.provide ? ctx.provide('marteloBrowserInterno', browser) : undefined
   if (!ctx.provide) ctx.marteloBrowserInterno = browser
   // Painel sobe async: provide já, valor via ctx.set quando subir.
   const releasePanel = ctx.provide ? ctx.provide('marteloBrowserPanel', undefined) : undefined
   let panel: PanelHandle | undefined
+  let releaseRoute: (() => void) | undefined
   if (config.panel !== false) {
-    void startPanelServer(browser, config).then((handle) => {
-      panel = handle
-      if (ctx.set) ctx.set('marteloBrowserPanel', handle); else ctx.marteloBrowserPanel = handle
-      ctx.logger?.info?.(`browser-interno: painel em http://127.0.0.1:${handle.port} (token no ctx.marteloBrowserPanel)`)
-    }).catch((error) => ctx.logger?.info?.(`browser-interno: painel não subiu: ${(error as Error).message}`))
+    // Caminho oficial: rota prefixo no webServer do dsh (mesma origem da GUI,
+    // auth 'required' do próprio dsh) — sem porta fixa, sem token publicado,
+    // sem CORS. Client chama /martelo-panel/* relativo.
+    const webServer = (ctx as { get?: (n: string) => unknown }).get?.('webServer') as
+      { register(route: Record<string, unknown>): () => void } | undefined
+    if (webServer?.register) {
+      try {
+        const handler = createPanelHandler(browser, { ...config, requireToken: false })
+        releaseRoute = webServer.register({ kind: 'prefix', path: '/martelo-panel', auth: 'required', handler: handler.handler })
+        panel = { port: 0, token: '', close: handler.close }
+        if (ctx.set) ctx.set('marteloBrowserPanel', panel); else ctx.marteloBrowserPanel = panel
+        ctx.logger?.info?.('browser-interno: painel na rota /martelo-panel do webServer')
+      } catch (error) {
+        ctx.logger?.info?.(`browser-interno: rota do painel não registrada (${(error as Error).message})`)
+      }
+    } else {
+      // Sem webServer (headless): standalone efêmero com token gerado; a aba
+      // mostra erro de conexão em vez de fingir — descoberta exige webServer.
+      void startPanelServer(browser, config).then((handle) => {
+        panel = handle
+        if (ctx.set) ctx.set('marteloBrowserPanel', handle); else ctx.marteloBrowserPanel = handle
+        ctx.logger?.info?.(`browser-interno: painel standalone em http://127.0.0.1:${handle.port} (token em ctx.marteloBrowserPanel)`)
+      }).catch((error) => ctx.logger?.info?.(`browser-interno: painel não subiu: ${(error as Error).message}`))
+    }
   }
   // effect(fn): fn é o setup e o retorno é o dispose. Passar o cleanup
   // direto executaria o fechamento na montagem.
   ctx.effect(() => async () => {
+    releaseRoute?.()
     await panel?.close()
     await browser.close()
     await release()

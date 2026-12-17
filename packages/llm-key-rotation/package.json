@@ -25,5 +25,8 @@
         "./cordis.patch.yml"
       ]
     }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
   }
 }

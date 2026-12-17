@@ -11,12 +11,17 @@ export { BrowserPanel }
 export type { BrowserPanelProps } from './BrowserPanel.ts'
 export type { ClientConfig }
 
-export const name = 'martelo-browser-interno-client'
 export const inject = ['slots']
 
-export function apply(ctx: Parameters<typeof registerBrowserView>[0], config: Partial<ClientConfig> = {}): void {
-  // Padrões casam com o cordis.patch.yml do bundle; config explícita vence.
-  registerBrowserView(ctx, { panelBase: 'http://127.0.0.1:4317', panelToken: 'martelo-local', ...config }, (props) => BrowserPanel(props))
+export function apply(ctx: Parameters<typeof registerBrowserView>[0], config: Record<string, unknown> = {}): void {
+  // Config sincronizada chega como refs { get() } por campo volátil; config
+  // crua (teste/manual) também. Nunca espalhar refs sobre defaults.
+  const read = (key: string): string | undefined => {
+    const value = config?.[key] as { get?: () => unknown } | string | undefined
+    const resolved = value && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
+    return typeof resolved === 'string' && resolved ? resolved : undefined
+  }
+  registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => BrowserPanel(props))
 }
 
 // Sem `export default`: o Loader descartaria name/inject (postmortem 0001).

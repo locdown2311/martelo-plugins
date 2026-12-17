@@ -44,7 +44,7 @@ interface RequestErrorPayload {
 interface PluginContext {
   on(event: string, listener: (payload: RequestErrorPayload, next: () => Promise<unknown>) => Promise<unknown>): () => void
   effect(fn: () => (() => void) | Promise<void>, label?: string): unknown
-  llm?: { registerAdapter(providers: string[], adapter: unknown): () => void }
+  llm?: { registerAdapter(providers: string[], adapter: unknown): () => void; registerConfigurableProviders?(entries: unknown[]): () => void }
   provide?(name: string, value: unknown): () => void
   get?(name: string): { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
   logger?: { warn(...args: unknown[]): void; info(...args: unknown[]): void }
@@ -111,14 +111,31 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
         // inject lança) — padrão do postmortem 0001 do dsh.
         const credentials = ctx.get?.('credentials')
         if (credentials?.resolve) {
-          const hit = await credentials.resolve(ref)
-          return hit?.value || undefined
+          const hit = await credentials.resolve(ref).catch(() => undefined)
+          if (hit?.value) return hit.value
         }
         return process.env[ref] || undefined
       },
     })
-    releaseAdapter = ctx.llm.registerAdapter(providers, adapter)
+    try {
+      releaseAdapter = ctx.llm.registerAdapter(providers, adapter)
+    } catch (error) {
+      const code = (error as { code?: string }).code
+      if (code === 'DUPLICATE_ADAPTER' || /duplicate/i.test((error as Error).message)) {
+        ctx.logger?.info?.(`llm-key-rotation: rota(s) ${providers.join(', ')} já têm adaptador registrado; rotação segue só com cooldown/retry`)
+      } else throw error
+    }
     ctx.logger?.info?.(`llm-key-rotation: adaptador registrado para ${providers.join(', ')}`)
+    // Diretório configurável: rota aparece no seletor da GUI. Falha aqui
+    // (duplicado etc.) degrada com aviso, nunca quebra a ativação.
+    try {
+      ctx.llm.registerConfigurableProviders?.(providers.map((provider) => ({
+        provider, displayName: provider === 'nim' ? 'NVIDIA NIM (rotação Martelo)' : `${provider} (rotação Martelo)`,
+        settingsNs: 'martelo-llm-key-rotation', settingsPath: ['routes', provider],
+      })))
+    } catch (error) {
+      ctx.logger?.info?.(`llm-key-rotation: diretório não registrado (${(error as Error).message})`)
+    }
   }
 
   const dispose = ctx.on('agent/request-error', async (payload, next) => {

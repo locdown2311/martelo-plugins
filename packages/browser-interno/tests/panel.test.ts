@@ -75,20 +75,22 @@ test('mouse/tecla → CDP Input', () => {
 test('registro client: aba Navegador no slot conversation.view', async () => {
   const { registerBrowserView } = await import('../src/client/register.ts')
   let entry: Record<string, unknown> | undefined
+  let component: unknown
   const ctx = {
     slots: {
       inject: (slot: string, register: () => unknown) => {
         assert.equal(slot, 'conversation.view')
         return register()
       },
-      register: (e: Record<string, unknown>) => { entry = e; return e },
+      register: (e: Record<string, unknown>, c: unknown) => { entry = e; component = c; return e },
     },
     effect: () => undefined,
   }
-  registerBrowserView(ctx as never, { panelBase: 'http://127.0.0.1:4317', panelToken: 'tok' }, () => null)
+  registerBrowserView(ctx as never, {}, () => null)
   assert.equal(entry?.['id'], 'martelo-browser')
   assert.equal((entry?.['label'] as () => string)(), 'Navegador')
-  assert.throws(() => registerBrowserView(ctx as never, { panelBase: '', panelToken: '' }, () => null), /panelBase e panelToken/)
+  assert.equal(typeof component, 'function', 'componente é o 2º argumento do register')
+  assert.equal(entry?.['component'], undefined)
 })
 
 test('canal do painel: token, estado, frames SSE e input despachado', async () => {

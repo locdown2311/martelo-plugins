@@ -32,19 +32,26 @@ test('factory resolve com require(react) e apply registra aba Navegador', () => 
   }
   const plugin = registration.factory((id) => { requested.push(id); if (id === 'react') return react; throw new Error(`externo inesperado: ${id}`) })
   assert.deepEqual(requested, ['react'])
-  assert.equal(plugin.name, 'martelo-browser-interno-client')
+  assert.equal(plugin.name, undefined)
   assert.deepEqual([...plugin.inject], ['slots'])
   assert.equal(typeof plugin.apply, 'function')
   assert.equal(typeof plugin.BrowserPanel, 'function')
   const registered = []
-  const ctx = { slots: { inject: (slot, fn) => fn(), register: (entry) => registered.push(entry) } }
-  plugin.apply(ctx)
+  const ctx = { slots: { inject: (slot, fn) => fn(), register: (entry, component) => registered.push({ entry, component }) } }
+  plugin.apply(ctx, { panelBase: { get: () => undefined } })
   assert.equal(registered.length, 1)
-  assert.equal(registered[0].name, 'conversation.view')
-  assert.equal(registered[0].label(), 'Navegador')
+  assert.equal(registered[0].entry.name, 'conversation.view')
+  assert.equal(registered[0].entry.label(), 'Navegador')
+  assert.equal(typeof registered[0].component, 'function')
 })
 
 test('exports ./client aponta para lib/client.js e dsh.client web', () => {
   assert.equal(manifest.exports['./client'], './lib/client.js')
   assert.equal(manifest.dsh.client.platform, 'web')
+  assert.deepEqual(manifest.dsh.client.inject, ['@deepseek-ai/dsh-client-ui-renderer', '@deepseek-ai/dsh-client-ui-conversation'])
+  assert.equal(manifest.engines.dsh, '^0.3.0-rc.3')
+  // inject é declaração por nome, não dependência de registro:
+  for (const section of ['dependencies', 'peerDependencies', 'devDependencies']) {
+    for (const name of Object.keys(manifest[section] ?? {})) assert.ok(!name.startsWith('@deepseek-ai/'), name)
+  }
 })

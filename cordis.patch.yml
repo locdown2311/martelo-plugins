@@ -19,5 +19,3 @@
       name: '@martelo/dsh-browser-interno'
       config:
         headless: false
-        panelPort: 4317
-        panelToken: martelo-local

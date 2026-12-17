@@ -25,7 +25,7 @@ function panelPointToPage(point                                      , rendered 
 }
 
                                     
-                                                        
+                                                                           
                    
                                                   
                     
@@ -60,7 +60,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
 
   useEffect(() => {
     const source = new EventSource(
-      `${panelBase}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`,
+      `${panelBase || '/martelo-panel'}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`,
     )
     source.addEventListener('frame', (event) => {
       setFrame(JSON.parse((event                ).data)                   )
@@ -76,7 +76,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
   }, [panelBase, panelToken, session])
 
   const post = async (path        , body                         ) => {
-    const response = await fetch(`${panelBase}${path}`, {
+    const response = await fetch(`${panelBase || '/martelo-panel'}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-martelo-panel-token': panelToken },
       body: JSON.stringify({ session, ...body }),
@@ -182,8 +182,8 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
  */
 
                                
-                   
                     
+                     
                   
                 
  
@@ -191,7 +191,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
                          
           
                                                           
-                                                     
+                                                                         
    
                                                                          
                         
@@ -203,28 +203,30 @@ function registerBrowserView(
   config              ,
   component                                                                                ,
 )       {
-  if (!config?.panelBase || !config?.panelToken) {
-    throw new Error('browser-interno client: configure panelBase e panelToken (canal local do host)')
-  }
+  // Componente é o 2º argumento do register (ui-renderer registry), não
+  // dentro das options. panelBase vazio = mesma origem (rota do webServer).
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'martelo-browser',
     order: config.order ?? 45,
     label: () => 'Navegador',
-    component: () => component({
-      panelBase: config.panelBase,
-      panelToken: config.panelToken,
-      session: config.session ?? 'default',
-    }),
-  }))
+  }, () => component({
+    panelBase: config.panelBase ?? '',
+    panelToken: config.panelToken ?? '',
+    session: config.session ?? 'default',
+  })))
 }
 
     return {
-      name: 'martelo-browser-interno-client',
       inject: ['slots'],
       BrowserPanel,
       apply(ctx, config = {}) {
-        registerBrowserView(ctx, { panelBase: 'http://127.0.0.1:4317', panelToken: 'martelo-local', ...config }, (props) => BrowserPanel(props))
+        const read = (key) => {
+          const value = config?.[key]
+          const resolved = value && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
+          return typeof resolved === 'string' && resolved ? resolved : undefined
+        }
+        registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => BrowserPanel(props))
       },
     }
   },

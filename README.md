@@ -46,7 +46,7 @@ npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 
 ## Estado honesto
 
-- v0.3.4 corrige o carregamento do client do navegador: o client-modules
+- v0.3.4 corrige o registro do client e a auditoria completa: componente como 2º argumento do slots.register, dsh.client.inject declarado, painel na rota /martelo-panel do webServer (sem porta/token fixos, sem CORS *), duplicados degradando com aviso. v0.3.4 também corrige o carregamento do client do navegador: o client-modules
   do dsh serve `lib/client.js` e exige registro via
   `window.__ModuleLoader__.load({ id, factory })`; o nosso era ESM solto e
   falhava com "loaded without registering". O build agora empacota painel +
