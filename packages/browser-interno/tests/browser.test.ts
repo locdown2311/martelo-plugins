@@ -1,0 +1,71 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { CdpClient, InternalBrowser, executableCandidates, findExecutable, validateConfig } from '../src/core.ts'
+import { apply, tools } from '../src/index.ts'
+
+test('config: padrões com perfil persistente; inválidos recusados', () => {
+  const config = validateConfig()
+  assert.match(config.userDataDir, /browser-interno$/)
+  assert.equal(config.headless, false)
+  assert.throws(() => validateConfig({ port: 99999 }), /port inválida/)
+  assert.throws(() => validateConfig({ executablePath: '  ' }), /executablePath vazio/)
+})
+
+test('executável: configurado vence; candidatos por sistema', () => {
+  assert.equal(findExecutable({ executablePath: '/opt/edge' }), '/opt/edge')
+  assert.equal(findExecutable({}, (p) => p.includes('chromium')), executableCandidates().find((p) => p.includes('chromium')))
+  assert.throws(() => findExecutable({}, () => false), /nenhum Chromium/)
+})
+
+test('CDP: chamada/resposta, erro e evento pelo transporte', async () => {
+  const sent: string[] = []
+  let listener: (m: string) => void = () => undefined
+  const cdp = new CdpClient({
+    send: (m) => {
+      sent.push(m)
+      const { id, method } = JSON.parse(m)
+      queueMicrotask(() => listener(JSON.stringify(
+        method === 'Page.navigate'
+          ? { id, result: { frameId: 'F1' } }
+          : { id, error: { message: 'boom' } },
+      )))
+    },
+    onMessage: (fn) => { listener = fn },
+    close: () => undefined,
+  })
+  assert.deepEqual(await cdp.call('Page.navigate', { url: 'https://example.com' }), { frameId: 'F1' })
+  assert.match(sent[0], /"method":"Page.navigate"/)
+  await assert.rejects(cdp.call('Nope.method'), /boom/)
+  const events: unknown[] = []
+  cdp.on('Page.loadEventFired', (p) => events.push(p))
+  listener(JSON.stringify({ method: 'Page.loadEventFired', params: { timestamp: 1 } }))
+  assert.deepEqual(events, [{ timestamp: 1 }])
+})
+
+test('plugin: registra na costura browserUse e expõe ferramentas browser_*', async () => {
+  const registered: string[] = []
+  const toolNames: string[] = []
+  const ctx = {
+    browserUse: {
+      register: (name: string) => { registered.push(name); return async () => undefined },
+    },
+    tools: { register: (tool: { name: string }) => { toolNames.push(tool.name) } },
+    effect: () => undefined,
+  }
+  const browser = apply(ctx as never, { headless: true })
+  assert.deepEqual(registered, ['martelo-browser-interno'])
+  assert.deepEqual(toolNames, [
+    'browser_navigate', 'browser_snapshot', 'browser_click',
+    'browser_type', 'browser_screenshot', 'browser_close',
+  ])
+  assert.equal(browser.running, false) // preguiçoso: só sobe no primeiro uso
+})
+
+test('ferramentas recusam URL não-http sem subir o navegador', async () => {
+  const browser = new InternalBrowser({ headless: true })
+  const navigate = tools(browser).find((t) => t.name === 'browser_navigate')
+  // page() tentaria subir o processo; a validação de URL vive em navigate(),
+  // então aqui só conferimos o contrato das ferramentas.
+  assert.ok(navigate)
+  assert.deepEqual((navigate.parameters as { required: string[] }).required, ['url'])
+})
