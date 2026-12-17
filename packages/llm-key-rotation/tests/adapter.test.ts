@@ -157,7 +157,8 @@ test('plugin registra adaptador em ctx.llm e resolve credencial pela seam', asyn
           return () => undefined
         },
       },
-      credentials: { resolve: async (ref: string) => ({ value: `via-seam-${ref}` }) },
+      // credentials é opcional e lido via ctx.get (postmortem 0001)
+      get: (name: string) => name === 'credentials' ? { resolve: async (ref: string) => ({ value: `via-seam-${ref}` }) } : undefined,
     }
     apply(ctx as never, {
       routes: {

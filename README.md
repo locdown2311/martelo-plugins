@@ -46,6 +46,10 @@ npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 
 ## Estado honesto
 
+- v0.3.1 corrige a ativação no Cordis (erros "without inject/provide" na
+  instalação): sem `export default` (o Loader descartava o `inject`),
+  serviços próprios via `ctx.provide` e `credentials` opcional via `ctx.get`.
+
 - Rotação: pool consultado a cada disparo pelo adaptador próprio, testado
   contra mock OpenAI-compatível local (contas diferentes, teto, 429,
   streaming). Falta disparar dentro do dsh rodando.

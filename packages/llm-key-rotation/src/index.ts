@@ -45,7 +45,8 @@ interface PluginContext {
   on(event: string, listener: (payload: RequestErrorPayload, next: () => Promise<unknown>) => Promise<unknown>): () => void
   effect(fn: () => (() => void) | Promise<void>, label?: string): unknown
   llm?: { registerAdapter(providers: string[], adapter: unknown): () => void }
-  credentials?: { resolve(ref: string): Promise<{ value: string } | undefined> }
+  provide?(name: string, value: unknown): () => void
+  get?(name: string): { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
   logger?: { warn(...args: unknown[]): void; info(...args: unknown[]): void }
   [key: string]: unknown
 }
@@ -89,7 +90,9 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
     meter: (route: string) => rotation.meter(route),
     meters: () => rotation.meters(),
   }
-  ctx.marteloKeyRotation = api
+  // ctx.provide: setar ctx.<nome> sem provide lança no Cordis.
+  const releaseProvide = ctx.provide ? ctx.provide('marteloKeyRotation', api) : undefined
+  if (!ctx.provide) ctx.marteloKeyRotation = api
 
   const routes = adapterRoutes(config)
   const providers = Object.keys(routes)
@@ -104,8 +107,11 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
       logger: ctx.logger,
       resolveCredential: async (ref) => {
         current.set(providers.find((p) => config.routes[p].keys.some((k) => k.ref === ref)) ?? '', ref)
-        if (ctx.credentials?.resolve) {
-          const hit = await ctx.credentials.resolve(ref)
+        // credentials é opcional: ctx.get (não ctx.credentials, que sem
+        // inject lança) — padrão do postmortem 0001 do dsh.
+        const credentials = ctx.get?.('credentials')
+        if (credentials?.resolve) {
+          const hit = await credentials.resolve(ref)
           return hit?.value || undefined
         }
         return process.env[ref] || undefined
@@ -134,8 +140,9 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
     return { kind: 'retry' }
   })
 
-  ctx.effect(() => () => { dispose(); releaseAdapter?.() }, 'martelo-llm-key-rotation: dispose')
+  ctx.effect(() => () => { dispose(); releaseAdapter?.(); releaseProvide?.() }, 'martelo-llm-key-rotation: dispose')
   return rotation
 }
 
-export default apply
+// Sem `export default`: o Loader do Cordis prefere .default e descartaria
+// name/inject (postmortem 0001 do dsh). Plugin é namespace.

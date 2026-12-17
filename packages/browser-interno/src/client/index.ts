@@ -19,4 +19,4 @@ export function apply(ctx: Parameters<typeof registerBrowserView>[0], config: Pa
   registerBrowserView(ctx, { panelBase: 'http://127.0.0.1:4317', panelToken: 'martelo-local', ...config }, (props) => BrowserPanel(props))
 }
 
-export default apply
+// Sem `export default`: o Loader descartaria name/inject (postmortem 0001).

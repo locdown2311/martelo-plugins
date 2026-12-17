@@ -54,6 +54,8 @@ const jsonOutput                           = {
                                                              
                                                     
                                                                          
+                                                    
+                                          
                                              
                         
  
@@ -130,12 +132,15 @@ export function apply(ctx               , config         = {})                  
   const browser = new InternalBrowser(config)
   const release = ctx.browserUse.register('martelo-browser-interno')
   for (const tool of tools(browser)) ctx.tools.register(tool)
-  ctx.marteloBrowserInterno = browser
+  const releaseInterno = ctx.provide ? ctx.provide('marteloBrowserInterno', browser) : undefined
+  if (!ctx.provide) ctx.marteloBrowserInterno = browser
+  // Painel sobe async: provide já, valor via ctx.set quando subir.
+  const releasePanel = ctx.provide ? ctx.provide('marteloBrowserPanel', undefined) : undefined
   let panel                         
   if (config.panel !== false) {
     void startPanelServer(browser, config).then((handle) => {
       panel = handle
-      ctx.marteloBrowserPanel = handle
+      if (ctx.set) ctx.set('marteloBrowserPanel', handle); else ctx.marteloBrowserPanel = handle
       ctx.logger?.info?.(`browser-interno: painel em http://127.0.0.1:${handle.port} (token no ctx.marteloBrowserPanel)`)
     }).catch((error) => ctx.logger?.info?.(`browser-interno: painel não subiu: ${(error         ).message}`))
   }
@@ -145,8 +150,9 @@ export function apply(ctx               , config         = {})                  
     await panel?.close()
     await browser.close()
     await release()
+    releaseInterno?.(); releasePanel?.()
   }, 'martelo-browser-interno: dispose')
   return browser
 }
 
-export default apply
+// Sem `export default`: o Loader descartaria name/inject (postmortem 0001).
