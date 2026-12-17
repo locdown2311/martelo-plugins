@@ -10,4 +10,4 @@
             adapter:
               nim: true
               models:
-                - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
+                - { id: meta/llama-3.3-70b-instruct }

@@ -96,6 +96,27 @@ export class AdapterError extends Error {
 
 const NIM_BASE_URL = 'https://integrate.api.nvidia.com/v1'
 
+// Cópia de reserva das capacidades publicadas pela NVIDIA em 17/12/2026.
+// As consultas online têm prioridade. Não confundir contexto com max_tokens.
+const NIM_DEFAULTS = new Map                ([
+  ['meta/llama-3.3-70b-instruct', 131072],
+  ['qwen/qwen4-35b-a3b', 1048576],
+  ['nvidia/nemotron-3.5-decision-8b', 131072],
+  ['thinkingmachines/inkling-2-mini', 1048576],
+  ['thinkingmachines/inkling-2-small', 1048576],
+  ['moonshotai/kimi-k3.1-pro', 1048576],
+  ['nvidia/nemotron-3.5-bolt-e4b', 65536],
+  ['minimaxai/minimax-m3.1-flash', 262144],
+  ['stepfun-ai/step-5-preview', 1048576],
+  ['z-ai/glm-5-3-flash', 1048576],
+  ['nvidia/nemotron-3.5-lightning-30b-a3b', 1048576],
+  ['nvidia/riva-translate-4b-instruct-v2', 8192],
+  ['poolside/laguna-xs-2.1', 262144],
+  ['nvidia/nemotron-3-ultra-550b-a55b', 1048576],
+  ['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 262144],
+  ['nvidia/nemotron-3.5-super-vl-120b-a12b', 262144],
+])
+
 /** Rota NIM pronta: só declarar modelos; baseURL é a da NVIDIA. */
 export function nimRoute(models                      )                     {
   return { displayName: 'NVIDIA NIM (rotação de chaves)', baseURL: NIM_BASE_URL, models }
@@ -290,6 +311,77 @@ export async function* parseSseStream(
  */
 export class RotatingOpenAiAdapter {
                    deps             
+          windows = new Map                ()
+          refreshAfter = 0
+          refreshing                            = undefined
+                   cards = new Map                                                                                  ()
+                   reported = new Map                                          ()
+
+  // Uma consulta pública por adaptador, compartilhada por modelos e contas.
+  // Não envia cabeçalhos da rota, chaves ou dados da conversa.
+          async refreshWindows()                {
+    try {
+      const response = await (this.deps.fetchImpl ?? fetch)(NIM_BASE_URL + '/models', {
+        signal: AbortSignal.timeout(2500), redirect: 'error',
+      })
+      if (!response.ok) throw new Error('Catálogo indisponível')
+      const { data }                     = await response.json()
+      if (!Array.isArray(data)) throw new Error('Catálogo inválido')
+      const next = new Map                ()
+      for (const entry of data) {
+        const limit = entry?.context_window
+        if (typeof entry?.id === 'string' && Number.isSafeInteger(limit) && limit > 0) {
+          next.set(entry.id, limit)
+        }
+      }
+      this.windows = next
+      this.refreshAfter = Date.now() + 60 * 60_000
+    } catch {
+      // Mantém o último catálogo válido e evita uma consulta por mensagem.
+      this.refreshAfter = Date.now() + 60_000
+    }
+  }
+
+          async readCard(id        )                              {
+    const slug = id === 'meta/llama-3.3-70b-instruct' ? 'meta/llama-3_3-70b-instruct' : id
+    const response = await (this.deps.fetchImpl ?? fetch)('https://build.nvidia.com/' + slug + '.md', {
+      signal: AbortSignal.timeout(2500), redirect: 'error',
+    })
+    if (!response.ok) return undefined
+    const card = await response.text()
+    // A seção de implantação pode conter exemplos locais com limites menores.
+    const exact = /Context Length:\*\*\s+([0-9]+(?:,[0-9]{3})*) tokens\b/iu.exec(card)
+    const limit = Number(exact?.[1].replaceAll(',', ''))
+    if (Number.isSafeInteger(limit) && limit > 0) return limit
+    if (id === 'nvidia/riva-translate-4b-instruct-v2' && /context length of 8K tokens/i.test(card)) return 8192
+    return undefined
+  }
+
+          async cardWindow(id        )                              {
+    if (!/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/iu.test(id)) return undefined
+    const cached = this.cards.get(id)
+    if (cached?.pending) return cached.pending
+    if (cached && cached.until > Date.now()) return cached.limit
+    const pending = this.readCard(id).catch(() => undefined).then(value => {
+      const limit = value ?? cached?.limit
+      this.cards.set(id, { limit, until: Date.now() + (value ? 3600000 : 60000) })
+      return limit
+    })
+    this.cards.set(id, { ...cached, until: 0, pending })
+    return pending
+  }
+
+          async contextWindow(route                    , model                    )                              {
+    if (model.contextWindow !== undefined) return model.contextWindow
+    if (route.baseURL.replace(/\/+$/u, '') !== NIM_BASE_URL) return undefined
+    const reported = this.reported.get(model.id)
+    if (reported && reported.until > Date.now()) return reported.limit
+    if (Date.now() >= this.refreshAfter) {
+      this.refreshing ??= this.refreshWindows().finally(() => { this.refreshing = undefined })
+      await this.refreshing
+    }
+    return this.windows.get(model.id) ?? await this.cardWindow(model.id) ?? NIM_DEFAULTS.get(model.id) ?? 131072
+  }
 
   constructor(deps             ) {
     for (const [route, config] of Object.entries(deps.routes)) {
@@ -333,8 +425,10 @@ export class RotatingOpenAiAdapter {
     signal              ,
   )                                                                                                                        {
     signal?.throwIfAborted()
+    const resolved = await this.resolveModel(provider, model)
+    signal?.throwIfAborted()
     return {
-      model: await this.resolveModel(provider, model),
+      model: resolved,
       stream: (options) => this.stream(options),
     }
   }
@@ -346,10 +440,12 @@ export class RotatingOpenAiAdapter {
   }
 
   async resolveModel(provider        , model        )                                   {
-    const found = this.deps.routes[provider]?.models.find((m) => m.id === model)
+    const route = this.deps.routes[provider]
+    const found = route?.models.find((m) => m.id === model)
+    const contextWindow = found ? await this.contextWindow(route, found) : undefined
     return {
       provider, id: model, name: found?.name ?? model, inputModalities: ['text'],
-      ...(found?.contextWindow ? { context: { contextWindow: found.contextWindow } } : {}),
+      ...(contextWindow ? { context: { contextWindow } } : {}),
       ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
       reasoning: { efforts: REASONING_EFFORTS.map((e) => ({ ...e })), defaultEffort: 'medium' },
     }
@@ -396,6 +492,16 @@ export class RotatingOpenAiAdapter {
       }
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => '')
+        // Alguns modelos só informam o limite efetivo ao recusar um contexto longo.
+        // Não repetir a chamada nem confundir tokens solicitados com a capacidade.
+        if (response.status === 400 && route.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL
+          && route.models.some(m => m.id === options.model && m.contextWindow === undefined)) {
+          const match = /maximum context length is (\d+) tokens\b/iu.exec(text)
+          const limit = Number(match?.[1])
+          if (Number.isSafeInteger(limit) && limit > 0) {
+            this.reported.set(options.model, { limit, until: Date.now() + 60 * 60_000 })
+          }
+        }
         const code = failureCodeFor(response.status, text)
         const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'))
         const { rotate } = this.deps.rotation.recordFailure(options.provider, ref, code, retryAfterMs)

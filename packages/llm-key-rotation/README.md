@@ -32,6 +32,24 @@ llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
   (`NVIDIA_API_KEY_1`), nunca o valor; referência fora do padrão de nome de
   variável é recusada na carga.
 
+## Janela de contexto NVIDIA
+
+Na rota oficial da NVIDIA, omita `contextWindow` para usar o campo
+`context_window` de [GET /v1/models](https://integrate.api.nvidia.com/v1/models).
+Um número explícito sempre tem prioridade. Em perfis antigos, remova o número
+fixo dos modelos que devem usar a detecção. O limite de saída `maxTokens`
+continua independente. Outras rotas não consultam a NVIDIA.
+
+Se o catálogo omitir o limite, o plugin consulta a ficha pública do modelo em
+NVIDIA Build, por exemplo [Inkling 2 Mini](https://build.nvidia.com/thinkingmachines/inkling-2-mini.md).
+A ficha recebe apenas o identificador público do modelo. Cada consulta tem
+prazo de 2,5 segundos, sem credenciais, e cache
+em memória por uma hora. Em falha, o adaptador conserva o último catálogo e
+pode tentar novamente após um minuto. Sem dados online, usa a cópia local das especificações dos 16 modelos do bundle.
+Para modelos desconhecidos, a estimativa é de 131072 tokens. Se a NVIDIA rejeitar uma chamada com HTTP 400 e informar
+“maximum context length is N tokens”, o adaptador usa N nas próximas resoluções
+do modelo por uma hora. A chamada rejeitada não é reenviada por essa detecção.
+
 ## Configuração (YAML Cordis)
 
 ```yaml
@@ -45,7 +63,8 @@ llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
         adapter:               # adaptador próprio registrado em ctx.llm
           nim: true            # baseURL da NVIDIA; ou baseURL: https://…
           models:
-            - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
+            - { id: moonshotai/kimi-k3.1-pro }  # automático
+            - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }  # manual
       thinkingmachines:
         keys:
           - { ref: TM_API_KEY_1, rpm: 60 }

@@ -13,22 +13,22 @@
             adapter:
               nim: true
               models:
-                - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
-                - { id: qwen/qwen4-35b-a3b, contextWindow: 131072 }
-                - { id: nvidia/nemotron-3.5-decision-8b, contextWindow: 131072 }
-                - { id: thinkingmachines/inkling-2-mini, contextWindow: 131072 }
-                - { id: thinkingmachines/inkling-2-small, contextWindow: 131072 }
-                - { id: moonshotai/kimi-k3.1-pro, contextWindow: 131072 }
-                - { id: nvidia/nemotron-3.5-bolt-e4b, contextWindow: 131072 }
-                - { id: minimaxai/minimax-m3.1-flash, contextWindow: 131072 }
-                - { id: stepfun-ai/step-5-preview, contextWindow: 131072 }
-                - { id: z-ai/glm-5-3-flash, contextWindow: 131072 }
-                - { id: nvidia/nemotron-3.5-lightning-30b-a3b, contextWindow: 131072 }
-                - { id: nvidia/riva-translate-4b-instruct-v2, contextWindow: 131072 }
-                - { id: poolside/laguna-xs-2.1, contextWindow: 131072 }
-                - { id: nvidia/nemotron-3-ultra-550b-a55b, contextWindow: 131072 }
-                - { id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning, contextWindow: 131072 }
-                - { id: nvidia/nemotron-3.5-super-vl-120b-a12b, contextWindow: 131072 }
+                - { id: meta/llama-3.3-70b-instruct }
+                - { id: qwen/qwen4-35b-a3b }
+                - { id: nvidia/nemotron-3.5-decision-8b }
+                - { id: thinkingmachines/inkling-2-mini }
+                - { id: thinkingmachines/inkling-2-small }
+                - { id: moonshotai/kimi-k3.1-pro }
+                - { id: nvidia/nemotron-3.5-bolt-e4b }
+                - { id: minimaxai/minimax-m3.1-flash }
+                - { id: stepfun-ai/step-5-preview }
+                - { id: z-ai/glm-5-3-flash }
+                - { id: nvidia/nemotron-3.5-lightning-30b-a3b }
+                - { id: nvidia/riva-translate-4b-instruct-v2 }
+                - { id: poolside/laguna-xs-2.1 }
+                - { id: nvidia/nemotron-3-ultra-550b-a55b }
+                - { id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning }
+                - { id: nvidia/nemotron-3.5-super-vl-120b-a12b }
     - id: browser-use
       name: '@martelo/dsh-browser-use-seam'
     - id: martelo-browser-interno
