@@ -42,18 +42,33 @@ llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
         keys:
           - { ref: NVIDIA_API_KEY_1, rpm: 40 }
           - { ref: NVIDIA_API_KEY_2, rpm: 40, daily: 1000 }
+        adapter:               # adaptador próprio registrado em ctx.llm
+          nim: true            # baseURL da NVIDIA; ou baseURL: https://…
+          models:
+            - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
       thinkingmachines:
         keys:
           - { ref: TM_API_KEY_1, rpm: 60 }
           - { ref: TM_API_KEY_2, rpm: 60 }
+        adapter:
+          baseURL: https://api.example.com/v1   # qualquer OpenAI-compatível
+          models:
+            - { id: inkling-2-mini }
     onExhausted: wait          # wait (fila) | fail (erro claro)
     waitTimeoutMs: 75000
     defaultCooldownMs: 60000
     credentialCooldownMs: 3600000
 ```
 
-Monte junto do adaptador da rota (ex.: `dsh-llm-pi-ai` com a rota `nim`
-apontando para `https://integrate.api.nvidia.com/v1`).
+Com `adapter` na rota, o plugin registra um **adaptador OpenAI-compatível
+próprio** em `ctx.llm` (contrato `LlmAdapter` do dsh) e o pool é consultado
+**a cada disparo no caminho real**: rodízio entre contas, teto por chave,
+fila quando todas no teto, credencial resolvida pela seam `ctx.credentials`
+só na hora do pedido, streaming/tool calls/usage no vocabulário do dsh, e
+429/quota/credencial trocando de conta **dentro da mesma requisição** (antes
+do primeiro chunk; depois dele o erro sobe para o loop, para não duplicar
+saída). Não monte outra rota com o mesmo nome em outro adaptador
+(`llm-pi-ai` etc.) — o registro é exclusivo por rota.
 
 ## API para adaptadores
 
@@ -66,13 +81,12 @@ ctx.marteloKeyRotation.meter('nim')              // medidor da rota
 ctx.marteloKeyRotation.meters()
 ```
 
-## Limitação conhecida
+## Estado
 
-Os adaptadores atuais do dsh (`llm-pi-ai`, `llm-deepseek-api-key`) resolvem
-**uma** `apiKeyEnv` por rota e ainda não consultam este pool na hora de
-montar o pedido. O que já funciona sem isso: cooldown por chave, decisão de
-retry com troca registrada e medidor. Para a troca valer no fio hoje, monte
-uma rota por chave (`nim-1`, `nim-2`, …) e configure o pool com os mesmos
-nomes, ou use `acquire()` num adaptador próprio. Quando o upstream abrir o
-seam de seleção de credencial por pedido, este plugin passa a alimentá-lo
-direto — o núcleo não muda.
+Completo no caminho real para rotas OpenAI-compatíveis (NIM e derivados),
+testado contra servidor HTTP local simulado: disparos em contas diferentes,
+teto respeitado sem sair o disparo excedente, troca em 429 e streaming
+íntegro com tool calls. Rota sem `adapter` segue só com cooldown/retry pela
+waterfall `agent/request-error`, para adaptadores de terceiros. Falta o
+teste ao vivo dentro do dsh rodando (montar no perfil e disparar de
+verdade) — os contratos foram lidos do fork, não executados nele.

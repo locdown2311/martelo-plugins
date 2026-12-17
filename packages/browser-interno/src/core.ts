@@ -4,8 +4,9 @@
  * protocolo de depuração (CDP) via WebSocket. Sem dependência externa:
  * usa o WebSocket global do Node >= 22.
  *
- * O agente inspeciona/opera a página; a parte visual (painel ao vivo,
- * "assumir o mouse") é o próximo passo — ver README.
+ * O agente inspeciona/opera a página e o painel ao vivo (screencast +
+ * "assumir o mouse" via CDP Input) mostra/despacha em tempo real — ver
+ * panel.ts e src/client/.
  */
 
 import { spawn } from 'node:child_process'
@@ -81,7 +82,7 @@ export interface CdpTransport {
 export class CdpClient {
   private nextId = 1
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
-  private readonly listeners = new Map<string, Set<(params: unknown) => void>>()
+  private readonly listeners = new Map<string, Set<(params: unknown, sessionId?: string) => void>>()
 
   private readonly transport: CdpTransport
   private readonly timeoutMs: number
@@ -93,7 +94,7 @@ export class CdpClient {
   }
 
   private dispatch(raw: string): void {
-    let msg: { id?: number; method?: string; params?: unknown; result?: unknown; error?: { message?: string } }
+    let msg: { id?: number; method?: string; params?: unknown; result?: unknown; error?: { message?: string }; sessionId?: string }
     try { msg = JSON.parse(raw) } catch { return }
     if (msg.id !== undefined) {
       const entry = this.pending.get(msg.id)
@@ -104,7 +105,7 @@ export class CdpClient {
       return
     }
     if (msg.method) {
-      for (const listener of this.listeners.get(msg.method) ?? []) listener(msg.params)
+      for (const listener of this.listeners.get(msg.method) ?? []) listener(msg.params, msg.sessionId)
     }
   }
 
@@ -123,7 +124,7 @@ export class CdpClient {
     })
   }
 
-  on(method: string, listener: (params: unknown) => void): () => void {
+  on(method: string, listener: (params: unknown, sessionId?: string) => void): () => void {
     const set = this.listeners.get(method) ?? new Set()
     set.add(listener)
     this.listeners.set(method, set)
@@ -218,6 +219,60 @@ export class BrowserPage {
     return result.result?.value === true
   }
 
+  /** Estado atual da aba para o painel (URL/título/viewport). */
+  async state(): Promise<{ url: string; title: string; viewport: { width: number; height: number } }> {
+    const result = await this.call<{ result?: { value?: { url: string; title: string; viewport: { width: number; height: number } } } }>(
+      'Runtime.evaluate',
+      { expression: '({ url: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight } })', returnByValue: true },
+    )
+    return result.result?.value ?? { url: 'about:blank', title: '', viewport: { width: 1280, height: 800 } }
+  }
+
+  /**
+   * Screencast ao vivo (CDP Page.startScreencast): cada frame JPEG base64 é
+   * entregue ao ouvinte e confirmado com Page.screencastFrameAck, sem o que
+   * o Chromium para de mandar frames. Retorna a função de parar.
+   */
+  async startScreencast(
+    onFrame: (frame: ScreencastFrame) => void,
+    options: ScreencastOptions = {},
+  ): Promise<() => Promise<void>> {
+    await this.call('Page.enable')
+    const off = this.cdp.on('Page.screencastFrame', (params, sessionId) => {
+      if (sessionId !== this.sessionId) return
+      const frame = parseScreencastFrame(params)
+      if (!frame) return
+      onFrame(frame)
+      void this.call('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => undefined)
+    })
+    await this.call('Page.startScreencast', {
+      format: 'jpeg',
+      quality: options.quality ?? 70,
+      maxWidth: options.maxWidth ?? 1600,
+      maxHeight: options.maxHeight ?? 1200,
+      everyNthFrame: options.everyNthFrame ?? 1,
+    })
+    return async () => {
+      off()
+      await this.call('Page.stopScreencast').catch(() => undefined)
+    }
+  }
+
+  /** "Assumir o mouse": clique do usuário despachado via CDP Input. */
+  async dispatchMouse(input: MouseInput): Promise<void> {
+    for (const params of mouseToCdp(input)) await this.call('Input.dispatchMouseEvent', params)
+  }
+
+  /** Tecla/texto do usuário via CDP Input (digitar, Enter, atalhos). */
+  async dispatchKey(input: KeyInput): Promise<void> {
+    for (const params of keyToCdp(input)) await this.call('Input.dispatchKeyEvent', params)
+  }
+
+  /** Rola a página (roda do mouse do painel). */
+  async dispatchWheel(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
+    await this.call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY })
+  }
+
   /** Screenshot PNG em base64. */
   async screenshot(): Promise<string> {
     const result = await this.call<{ data?: string }>('Page.captureScreenshot', { format: 'png' })
@@ -307,4 +362,113 @@ export class InternalBrowser {
     this.process?.kill()
     this.process = undefined
   }
+}
+
+export interface ScreencastOptions {
+  quality?: number
+  maxWidth?: number
+  maxHeight?: number
+  everyNthFrame?: number
+}
+
+export interface ScreencastFrame {
+  /** JPEG em base64, pronto para <img src="data:image/jpeg;base64,...">. */
+  data: string
+  sessionId: number
+  metadata: {
+    offsetTop: number
+    pageScaleFactor: number
+    deviceWidth: number
+    deviceHeight: number
+    scrollOffsetX: number
+    scrollOffsetY: number
+    timestamp?: number
+  }
+}
+
+/** Valida/normaliza um evento Page.screencastFrame do CDP. */
+export function parseScreencastFrame(params: unknown): ScreencastFrame | undefined {
+  const p = params as { data?: unknown; sessionId?: unknown; metadata?: Record<string, unknown> }
+  if (typeof p?.data !== 'string' || typeof p.sessionId !== 'number') return undefined
+  const m = p.metadata ?? {}
+  const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+  return {
+    data: p.data,
+    sessionId: p.sessionId,
+    metadata: {
+      offsetTop: num(m['offsetTop'], 0),
+      pageScaleFactor: num(m['pageScaleFactor'], 1),
+      deviceWidth: num(m['deviceWidth'], 0),
+      deviceHeight: num(m['deviceHeight'], 0),
+      scrollOffsetX: num(m['scrollOffsetX'], 0),
+      scrollOffsetY: num(m['scrollOffsetY'], 0),
+      ...(typeof m['timestamp'] === 'number' ? { timestamp: m['timestamp'] } : {}),
+    },
+  }
+}
+
+export interface MouseInput {
+  /** Coordenadas no espaço da página (CSS px), já convertidas do painel. */
+  x: number
+  y: number
+  button?: 'left' | 'middle' | 'right'
+  clickCount?: number
+  modifiers?: number
+}
+
+/** Clique do painel → sequência CDP Input (mover, apertar, soltar). */
+export function mouseToCdp(input: MouseInput): Record<string, unknown>[] {
+  const button = input.button ?? 'left'
+  const base = { x: input.x, y: input.y, modifiers: input.modifiers ?? 0 }
+  return [
+    { type: 'mouseMoved', ...base },
+    { type: 'mousePressed', ...base, button, clickCount: input.clickCount ?? 1 },
+    { type: 'mouseReleased', ...base, button, clickCount: input.clickCount ?? 1 },
+  ]
+}
+
+/**
+ * Converte clique no <img> do painel (que pode estar reduzido/letterboxed)
+ * para coordenadas da página, usando o tamanho do dispositivo do frame.
+ */
+export function panelPointToPage(
+  point: { offsetX: number; offsetY: number },
+  rendered: { width: number; height: number },
+  device: { width: number; height: number },
+): { x: number; y: number } {
+  const scale = Math.min(rendered.width / device.width, rendered.height / device.height)
+  const drawnWidth = device.width * scale
+  const drawnHeight = device.height * scale
+  const padX = (rendered.width - drawnWidth) / 2
+  const padY = (rendered.height - drawnHeight) / 2
+  return {
+    x: Math.round(Math.min(Math.max((point.offsetX - padX) / scale, 0), device.width)),
+    y: Math.round(Math.min(Math.max((point.offsetY - padY) / scale, 0), device.height)),
+  }
+}
+
+export interface KeyInput {
+  key: string
+  code?: string
+  text?: string
+  modifiers?: number
+}
+
+/** Tecla do painel → CDP Input (keyDown/keyUp; texto imprimível vai junto). */
+export function keyToCdp(input: KeyInput): Record<string, unknown>[] {
+  const base = {
+    key: input.key,
+    ...(input.code ? { code: input.code } : {}),
+    modifiers: input.modifiers ?? 0,
+    ...(input.text ? { text: input.text, unmodifiedText: input.text } : {}),
+  }
+  return [
+    { type: input.text ? 'keyDown' : 'rawKeyDown', ...base },
+    { type: 'keyUp', ...base },
+  ]
+}
+
+/** Modificadores do CDP a partir das flags de um evento do painel. */
+export function modifiersOf(flags: { alt?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean }): number {
+  return (flags.alt ? 1 : 0) | (flags.ctrl ? 2 : 0) | (flags.meta ? 4 : 0) | (flags.shift ? 8 : 0)
 }

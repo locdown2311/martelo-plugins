@@ -7,20 +7,24 @@
  * Navegador do llama-studio: cada conversa tem sua aba, o perfil é
  * persistente e o agente pilota um Chromium/Edge próprio via CDP.
  *
- * Horizonte (não fingir pronto): o painel visual ao vivo (screencast +
- * "assumir o mouse") ainda não existe nesta versão — ver README.
+ * Painel ao vivo: sobe o canal local (src/panel.ts) com screencast,
+ * estado e input; o componente React em src/client/ registra a aba
+ * "Navegador" no slot conversation.view, no padrão client-ui do dsh.
  * @module @martelo/dsh-browser-interno
  */
 
 import { InternalBrowser, validateConfig } from './core.ts'
 import type { BrowserConfig } from './core.ts'
+import { startPanelServer } from './panel.ts'
+import type { PanelConfig, PanelHandle } from './panel.ts'
 
 export * from './core.ts'
+export * from './panel.ts'
 
 export const name = 'martelo-browser-interno'
 export const inject = ['browserUse', 'tools']
 
-export type Config = BrowserConfig
+export type Config = BrowserConfig & PanelConfig & { panel?: boolean }
 
 interface ToolDefinition {
   name: string
@@ -109,7 +113,16 @@ export function apply(ctx: PluginContext, config: Config = {}): InternalBrowser 
   const release = ctx.browserUse.register('martelo-browser-interno')
   for (const tool of tools(browser)) ctx.tools.register(tool)
   ctx.marteloBrowserInterno = browser
+  let panel: PanelHandle | undefined
+  if (config.panel !== false) {
+    void startPanelServer(browser, config).then((handle) => {
+      panel = handle
+      ctx.marteloBrowserPanel = handle
+      ctx.logger?.info?.(`browser-interno: painel em http://127.0.0.1:${handle.port} (token no ctx.marteloBrowserPanel)`)
+    }).catch((error) => ctx.logger?.info?.(`browser-interno: painel não subiu: ${(error as Error).message}`))
+  }
   ctx.effect(async () => {
+    await panel?.close()
     await browser.close()
     await release()
   }, 'martelo-browser-interno: dispose')

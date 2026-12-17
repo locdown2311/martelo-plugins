@@ -1,31 +1,39 @@
 /**
  * Plugin Cordis de rotação de chaves para o DeepSeek Harness.
  *
- * Encaixe (seams oficiais, sem remendar núcleo):
- * - ouve a waterfall `agent/request-error` (a mesma do `dsh-llm-retry`): em
- *   RATE_LIMIT/QUOTA/erro de credencial, põe a chave atual em cooldown pelo
- *   Retry-After e, havendo outra chave com folga, pede `{ kind: 'retry' }`
- *   para o loop repetir o passo já com a próxima chave;
- * - expõe `ctx.marteloKeyRotation` com `acquire(route)` para o adaptador de
- *   rota consultar qual referência de credencial usar em cada pedido.
+ * O pool é consultado a cada disparo no caminho real: o plugin registra um
+ * adaptador OpenAI-compatível próprio em `ctx.llm`
+ * (`registerAdapter(providers, adapter)`, contrato `LlmAdapter` do dsh) para
+ * cada rota que declara `adapter: { baseURL, models }` — NIM e derivados.
+ * A cada requisição o adaptador pede a próxima chave ao pool (rodízio entre
+ * contas, teto por chave, fila), resolve a credencial pela seam
+ * `ctx.credentials` só na hora, e em 429/quota/credencial põe a chave em
+ * cooldown e tenta a próxima dentro da mesma requisição.
  *
- * Limitação honesta: os adaptadores atuais do dsh (`llm-pi-ai`,
- * `llm-deepseek-api-key`) resolvem uma única `apiKeyEnv` por rota e ainda não
- * consultam este pool. Até esse seam existir no upstream, monte uma rota por
- * chave (ex.: `nim-1`, `nim-2`) ou use `acquire()` num adaptador próprio; o
- * cooldown/retry e o medidor já funcionam por rota configurada aqui.
+ * Rotas sem `adapter` continuam só com cooldown/retry pela waterfall
+ * `agent/request-error` (para adaptadores de terceiros) e o medidor.
  * @module @martelo/dsh-llm-key-rotation
  */
 
 import { KeyRotation, ROTATABLE_CODES } from './core.ts'
-import type { RotationConfig } from './core.ts'
+import type { RotationConfig, RouteConfig } from './core.ts'
+import { RotatingOpenAiAdapter, nimRoute } from './adapter.ts'
+import type { AdapterRouteConfig } from './adapter.ts'
 
 export * from './core.ts'
+export * from './adapter.ts'
 
 export const name = 'martelo-llm-key-rotation'
-export const inject = ['agents']
+export const inject = ['llm']
 
-export type Config = RotationConfig
+export interface PluginRouteConfig extends RouteConfig {
+  /** Adaptador próprio nesta rota; 'nim' = baseURL da NVIDIA, só modelos. */
+  adapter?: AdapterRouteConfig | { nim: true; models: AdapterRouteConfig['models']; displayName?: string }
+}
+
+export interface Config extends Omit<RotationConfig, 'routes'> {
+  routes: Record<string, PluginRouteConfig>
+}
 
 interface RequestErrorPayload {
   provider: string
@@ -36,14 +44,27 @@ interface RequestErrorPayload {
 interface PluginContext {
   on(event: string, listener: (payload: RequestErrorPayload, next: () => Promise<unknown>) => Promise<unknown>): () => void
   effect(fn: () => (() => void) | Promise<void>, label?: string): unknown
+  llm?: { registerAdapter(providers: string[], adapter: unknown): () => void }
+  credentials?: { resolve(ref: string): Promise<{ value: string } | undefined> }
   logger?: { warn(...args: unknown[]): void; info(...args: unknown[]): void }
   [key: string]: unknown
 }
 
+function adapterRoutes(config: Config): Record<string, AdapterRouteConfig> {
+  const routes: Record<string, AdapterRouteConfig> = {}
+  for (const [route, routeConfig] of Object.entries(config.routes)) {
+    if (!routeConfig.adapter) continue
+    routes[route] = 'nim' in routeConfig.adapter && routeConfig.adapter.nim
+      ? { ...nimRoute(routeConfig.adapter.models), ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
+      : routeConfig.adapter as AdapterRouteConfig
+  }
+  return routes
+}
+
 /**
- * Instala a rotação. A chave "atual" de cada rota é a última entregue por
- * `acquire()` (ou a primeira configurada); ao falhar com código rotacionável
- * ela entra em cooldown e a próxima é escolhida pela folga.
+ * Instala a rotação e, nas rotas com `adapter`, o adaptador próprio em
+ * `ctx.llm`. A credencial é resolvida por disparo: seam `ctx.credentials`
+ * quando montada (autoritativa), senão a variável de ambiente da referência.
  */
 export function apply(ctx: PluginContext, config: Config): KeyRotation {
   const rotation = new KeyRotation(config)
@@ -54,13 +75,11 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
 
   const api = {
     rotation,
-    /** Referência da próxima chave (reserva a vaga) ou undefined sem folga. */
     acquire(route: string, priority: 'main' | 'background' = 'main'): string | undefined {
       const ref = rotation.acquire(route, priority)
       if (ref) current.set(route, ref)
       return ref
     },
-    /** Como acquire, enfileirando quando todas as chaves estão no teto. */
     async acquireAsync(route: string, priority: 'main' | 'background' = 'main'): Promise<string> {
       const ref = await rotation.acquireAsync(route, priority)
       current.set(route, ref)
@@ -72,8 +91,35 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
   }
   ctx.marteloKeyRotation = api
 
+  const routes = adapterRoutes(config)
+  const providers = Object.keys(routes)
+  let releaseAdapter: (() => void) | undefined
+  if (providers.length > 0) {
+    if (!ctx.llm?.registerAdapter) {
+      throw new Error('llm-key-rotation: rota com adapter exige o serviço llm do dsh (ctx.llm)')
+    }
+    const adapter = new RotatingOpenAiAdapter({
+      rotation,
+      routes,
+      logger: ctx.logger,
+      resolveCredential: async (ref) => {
+        current.set(providers.find((p) => config.routes[p].keys.some((k) => k.ref === ref)) ?? '', ref)
+        if (ctx.credentials?.resolve) {
+          const hit = await ctx.credentials.resolve(ref)
+          return hit?.value || undefined
+        }
+        return process.env[ref] || undefined
+      },
+    })
+    releaseAdapter = ctx.llm.registerAdapter(providers, adapter)
+    ctx.logger?.info?.(`llm-key-rotation: adaptador registrado para ${providers.join(', ')}`)
+  }
+
   const dispose = ctx.on('agent/request-error', async (payload, next) => {
     const route = payload.provider
+    // Rotas do adaptador próprio já trocaram de chave dentro da requisição;
+    // aqui só rotas de adaptadores de terceiros.
+    if (routes[route]) return next()
     const ref = current.get(route)
     if (!ref || !ROTATABLE_CODES.has(payload.failure.code) || payload.signal?.aborted) {
       return next()
@@ -88,7 +134,7 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
     return { kind: 'retry' }
   })
 
-  ctx.effect(() => () => { dispose() }, 'martelo-llm-key-rotation: dispose')
+  ctx.effect(() => () => { dispose(); releaseAdapter?.() }, 'martelo-llm-key-rotation: dispose')
   return rotation
 }
 

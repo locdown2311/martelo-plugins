@@ -1,1 +1,17 @@
-{"description":"Plugins do Martelo para o DeepSeek Harness (dsh), vindos do llama-studio.","engines":{"node":">=22"},"license":"MIT","name":"martelo-plugins","private":true,"scripts":{"test":"node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-interno/tests/*.test.ts"},"type":"module","version":"0.1.0","workspaces":["packages/*"]}
+{
+  "description": "Plugins do Martelo para o DeepSeek Harness (dsh), vindos do llama-studio.",
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "name": "martelo-plugins",
+  "private": true,
+  "scripts": {
+    "test": "node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-interno/tests/*.test.ts"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*"
+  ]
+}

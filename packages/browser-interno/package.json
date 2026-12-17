@@ -1,1 +1,30 @@
-{"description":"Navegador interno (Chromium via CDP, perfil persistente) para o DeepSeek Harness, vindo do llama-studio.","exports":{".":"./src/index.ts","./core":"./src/core.ts"},"files":["src","README.md"],"license":"MIT","main":"src/index.ts","name":"@martelo/dsh-browser-interno","peerDependencies":{"@deepseek-ai/cordis":"*"},"peerDependenciesMeta":{"@deepseek-ai/cordis":{"optional":true}},"type":"module","version":"0.1.0"}
+{
+  "description": "Navegador interno (Chromium via CDP, perfil persistente) para o DeepSeek Harness, vindo do llama-studio.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core.ts",
+    "./client": "./src/client/index.ts",
+    "./panel": "./src/panel.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "license": "MIT",
+  "main": "src/index.ts",
+  "name": "@martelo/dsh-browser-interno",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "react": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "type": "module",
+  "version": "0.2.0"
+}

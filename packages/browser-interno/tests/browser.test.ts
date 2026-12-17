@@ -52,7 +52,7 @@ test('plugin: registra na costura browserUse e expõe ferramentas browser_*', as
     tools: { register: (tool: { name: string }) => { toolNames.push(tool.name) } },
     effect: () => undefined,
   }
-  const browser = apply(ctx as never, { headless: true })
+  const browser = apply(ctx as never, { headless: true, panel: false })
   assert.deepEqual(registered, ['martelo-browser-interno'])
   assert.deepEqual(toolNames, [
     'browser_navigate', 'browser_snapshot', 'browser_click',

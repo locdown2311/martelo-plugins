@@ -1,0 +1,154 @@
+/**
+ * Canal do painel ao vivo entre o host do dsh e o componente client-ui.
+ *
+ * O dsh consome plugins de tela como pacotes client (React, slots) e o host
+ * expõe serviços ao client; para frames de screencast (fluxo contínuo) este
+ * plugin serve um canal local próprio, no espírito dos provedores
+ * experimentais: HTTP em 127.0.0.1 com token por instalação —
+ *   GET  /panel/state?session=   → { url, title, viewport, running }
+ *   GET  /panel/frames?session=  → SSE com frames JPEG (data:) + estado
+ *   POST /panel/navigate         → { session, url }
+ *   POST /panel/input            → { session, kind: 'mouse'|'key'|'wheel', ... }
+ * O componente React (src/client/) consome exatamente isso. Token vai no
+ * header `x-martelo-panel-token` (ou `?token=` no SSE, que não manda header);
+ * sem token, 401. Só loopback: nunca escuta fora da máquina.
+ */
+
+import { createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import type { InternalBrowser, ScreencastFrame } from './core.ts'
+import { modifiersOf } from './core.ts'
+
+export interface PanelConfig {
+  /** Porta do canal local; 0 = efêmera (padrão). */
+  panelPort?: number
+  /** Token do canal; ausente = gerar um e expor em `panel.token`. */
+  panelToken?: string
+  /** Qualidade JPEG do screencast (padrão 70). */
+  screencastQuality?: number
+}
+
+export interface PanelHandle {
+  port: number
+  token: string
+  close(): Promise<void>
+}
+
+function authorized(req: IncomingMessage, url: URL, token: string): boolean {
+  const given = String(req.headers['x-martelo-panel-token'] ?? url.searchParams.get('token') ?? '')
+  const a = Buffer.from(given)
+  const b = Buffer.from(token)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+function json(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*' })
+  res.end(JSON.stringify(value))
+}
+
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let raw = ''
+  for await (const chunk of req) raw += chunk
+  return raw ? JSON.parse(raw) as Record<string, unknown> : {}
+}
+
+export function startPanelServer(browser: InternalBrowser, config: PanelConfig = {}): Promise<PanelHandle> {
+  const token = config.panelToken ?? randomBytes(24).toString('hex')
+  const stops = new Set<() => Promise<void>>()
+
+  const server: Server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'content-type, x-martelo-panel-token',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+      })
+      res.end()
+      return
+    }
+    if (!authorized(req, url, token)) return json(res, 401, { error: 'token inválido' })
+    try {
+      const session = String(url.searchParams.get('session') ?? 'default')
+      if (req.method === 'GET' && url.pathname === '/panel/state') {
+        if (!browser.running) return json(res, 200, { running: false, url: '', title: '', viewport: { width: 1280, height: 800 } })
+        const state = await (await browser.page(session)).state()
+        return json(res, 200, { running: true, ...state })
+      }
+      if (req.method === 'GET' && url.pathname === '/panel/frames') {
+        const page = await browser.page(session)
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+          'access-control-allow-origin': '*',
+        })
+        const send = (event: string, value: unknown) => {
+          if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
+        }
+        send('state', { running: true, ...(await page.state()) })
+        const stop = await page.startScreencast(
+          (frame: ScreencastFrame) => send('frame', frame),
+          { quality: config.screencastQuality },
+        )
+        stops.add(stop)
+        req.on('close', () => { stops.delete(stop); void stop() })
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/panel/navigate') {
+        const body = await readBody(req)
+        const page = await browser.page(String(body['session'] ?? 'default'))
+        await page.navigate(String(body['url'] ?? ''))
+        return json(res, 200, { ok: true, ...(await page.state()) })
+      }
+      if (req.method === 'POST' && url.pathname === '/panel/input') {
+        const body = await readBody(req)
+        const page = await browser.page(String(body['session'] ?? 'default'))
+        const modifiers = modifiersOf({
+          alt: Boolean(body['alt']), ctrl: Boolean(body['ctrl']),
+          meta: Boolean(body['meta']), shift: Boolean(body['shift']),
+        })
+        if (body['kind'] === 'mouse') {
+          await page.dispatchMouse({
+            x: Number(body['x']), y: Number(body['y']),
+            button: (body['button'] as 'left' | 'middle' | 'right') ?? 'left',
+            clickCount: Number(body['clickCount'] ?? 1), modifiers,
+          })
+        } else if (body['kind'] === 'wheel') {
+          await page.dispatchWheel(Number(body['x']), Number(body['y']), Number(body['deltaX'] ?? 0), Number(body['deltaY'] ?? 0))
+        } else if (body['kind'] === 'key') {
+          await page.dispatchKey({
+            key: String(body['key'] ?? ''),
+            ...(body['code'] ? { code: String(body['code']) } : {}),
+            ...(body['text'] ? { text: String(body['text']) } : {}),
+            modifiers,
+          })
+        } else {
+          return json(res, 400, { error: 'kind inválido (mouse|key|wheel)' })
+        }
+        return json(res, 200, { ok: true })
+      }
+      return json(res, 404, { error: 'rota desconhecida' })
+    } catch (error) {
+      return json(res, 500, { error: (error as Error).message })
+    }
+  })
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(config.panelPort ?? 0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      resolve({
+        port,
+        token,
+        async close() {
+          for (const stop of stops) await stop().catch(() => undefined)
+          stops.clear()
+          await new Promise<void>((r) => server.close(() => r()))
+        },
+      })
+    })
+  })
+}

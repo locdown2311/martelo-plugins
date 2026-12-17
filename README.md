@@ -7,8 +7,8 @@ fork continua sincronizável com o upstream, que está em developer preview.
 
 | Plugin | O que faz | Encaixe no dsh |
 |---|---|---|
-| [`@martelo/dsh-llm-key-rotation`](packages/llm-key-rotation) | Rotação de chaves de API por folga: várias chaves por rota, janela móvel, reserva para a conversa, cooldown por Retry-After, medidor somando tudo | waterfall `agent/request-error` + `ctx.marteloKeyRotation` |
-| [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno: Chromium/Edge próprio com perfil persistente, aba por conversa, ferramentas `browser_*` para o agente | costura `ctx.browserUse` + `ctx.tools` |
+| [`@martelo/dsh-llm-key-rotation`](packages/llm-key-rotation) | Rotação de chaves entre contas no caminho real: adaptador OpenAI-compatível próprio (NIM e derivados), rodízio por disparo, teto 40/min por chave, fila, troca em 429, medidor somando tudo | adaptador em `ctx.llm` + `agent/request-error` |
+| [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno com painel ao vivo: Chromium/Edge próprio, perfil persistente, aba por conversa, ferramentas `browser_*`, screencast + "assumir o mouse" | `ctx.browserUse` + `ctx.tools` + aba React no slot `conversation.view` |
 
 ## Instalar no dsh
 
@@ -24,10 +24,15 @@ monte o plugin pelo nome do pacote:
         keys:
           - { ref: NVIDIA_API_KEY_1, rpm: 40 }
           - { ref: NVIDIA_API_KEY_2, rpm: 40 }
+        adapter:
+          nim: true
+          models:
+            - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
 
 - name: '@martelo/dsh-browser-interno'
   config:
     headless: false
+    panelPort: 4317
 ```
 
 Segredo nunca vai em arquivo: a rotação só conhece **referências** de
@@ -41,11 +46,11 @@ npm test   # testes unitários dos dois plugins, sem rede
 
 ## Estado honesto
 
-- Rotação: núcleo, cooldown/retry e medidor prontos e testados. Os
-  adaptadores atuais do dsh resolvem uma `apiKeyEnv` por rota e ainda não
-  consultam o pool — ver limitação no README do plugin.
-- Navegador: provedor CDP real (navegar, snapshot, clicar, digitar,
-  screenshot). O painel visual ao vivo do llama-studio (screencast +
-  "assumir o mouse") é o próximo passo, ainda não implementado.
+- Rotação: pool consultado a cada disparo pelo adaptador próprio, testado
+  contra mock OpenAI-compatível local (contas diferentes, teto, 429,
+  streaming). Falta disparar dentro do dsh rodando.
+- Navegador: painel ao vivo (screencast + assumir o mouse) implementado no
+  padrão client-ui do dsh e testado sem rede. Falta abrir a aba no perfil
+  web do dsh contra Chromium real.
 
 Licença MIT.
