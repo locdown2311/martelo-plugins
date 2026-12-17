@@ -9,6 +9,7 @@
  * panel.ts e src/client/.
  */
 
+import { TabRecording, savePng } from './media.js'
 import { spawn } from 'node:child_process'
 
 import { existsSync, mkdirSync } from 'node:fs'
@@ -17,6 +18,7 @@ import { join } from 'node:path'
 
 
                                                                               
+
 
                                         
 
@@ -36,6 +38,7 @@ export function validateConfig(config                = {})                      
     throw new Error('browser-interno: port inválida')
   }
   return {
+    captureDir: config.captureDir ?? join(homedir(), 'Martelo', 'Capturas'),
     executablePath: config.executablePath,
     userDataDir: config.userDataDir ?? join(homedir(), '.martelo', 'browser-interno'),
     headless: config.headless ?? false,
@@ -145,11 +148,19 @@ export class CdpClient {
 
 
 
+
+
+
+
 const SNAPSHOT_EXPRESSION = `(() => ({
   url: location.href,
   title: document.title,
   text: (document.body?.innerText ?? '').slice(0, 20000),
-  links: [...document.querySelectorAll('a[href]')].slice(0, 200).map(a => ({ text: (a.textContent ?? '').trim().slice(0, 120), href: a.href })),
+  scrollY, viewportHeight: innerHeight, pageHeight: document.documentElement.scrollHeight,
+  controls: [...document.querySelectorAll('button,[role=button],[role=menuitem],summary')]
+    .filter(e => e.getClientRects().length).slice(0, 100)
+    .map(e => (e.innerText || e.getAttribute('aria-label') || e.title || '').trim().slice(0, 100)),
+  links: [...document.querySelectorAll('a[href]')].filter(e => e.getClientRects().length).slice(0, 200).map(a => ({ text: (a.textContent ?? '').trim().slice(0, 120), href: a.href })),
 }))()`
 
 /** Uma aba/sessão do navegador interno. */
@@ -192,23 +203,136 @@ export class BrowserPage {
     return value
   }
 
-  /** Clica no primeiro elemento que casa com o seletor CSS ou texto visível. */
-  async click(selectorOrText        )                   {
+  async obstruction()                              {
+    const result = await this.call                                 ('Runtime.evaluate', {
+      expression: `(() => {
+        for (let e = document.elementFromPoint(innerWidth / 2, innerHeight / 2); e; e = e.parentElement) {
+          if (e.matches('dialog,[role=dialog],[aria-modal=true]') || getComputedStyle(e).position === 'fixed') {
+            return e.innerText?.trim().slice(0, 260)
+          }
+        }
+      })()`, returnByValue: true,
+    })
+    return result.result?.value
+  }
+
+          pointer
+                   observers = new Set            ()
+
+  get cursor() {
+    if (!this.pointer) return null
+    const age = Date.now() - this.pointer.time
+    if (age > 3500) return null
+    return { ...this.pointer, pulse: this.pointer.action === 'click' && age < 650 }
+  }
+
+  onCursor(listener            )             {
+    this.observers.add(listener)
+    return () => { this.observers.delete(listener) }
+  }
+
+          mark(x        , y        , action        )       {
+    this.pointer = { x, y, action, time: Date.now() }
+    for (const listener of this.observers) listener()
+  }
+
+          async locate(target        , reveal         )                                                {
     const expression = `(() => {
-      const q = ${JSON.stringify(selectorOrText)};
-      let el = null;
-      try { el = document.querySelector(q); } catch {}
-      if (!el) el = [...document.querySelectorAll('a,button,[role=button],input[type=submit]')]
-        .find(e => (e.textContent ?? e.value ?? '').trim().toLowerCase().includes(q.toLowerCase()));
-      if (!el) return false;
-      el.scrollIntoView({ block: 'center' });
-      el.click();
-      return true;
+      const q = ${JSON.stringify(target.trim())}
+      if (!q) return
+      const visible = e => e.getClientRects().length && !e.matches(':disabled,[aria-disabled=true]') &&
+        e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      const norm = s => s.trim().toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+      let candidates = []
+      try { candidates = [...document.querySelectorAll(q)].filter(visible) } catch {}
+      if (!candidates.length) {
+        const name = norm(q)
+        const pool = [...document.querySelectorAll('a,button,[role=button],[role=menuitem],[role=tab],summary,input[type=submit]')].filter(visible)
+        const names = e => [e.innerText, e.getAttribute('aria-label'), e.title, e.value].filter(Boolean).map(norm)
+        candidates = pool.filter(e => names(e).includes(name))
+        if (!candidates.length) candidates = pool.filter(e => e.hash && norm(e.hash.slice(1)) === name)
+        if (!candidates.length) candidates = pool.filter(e => names(e).some(n => n.includes(name)))
+      }
+      const hit = e => {
+        const r = e.getBoundingClientRect()
+        const x = Math.round((Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2)
+        const y = Math.round((Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2)
+        if (x >= 0 && x < innerWidth && y >= 0 && y < innerHeight && e.contains(document.elementFromPoint(x,y))) return { x, y }
+      }
+      for (const el of candidates) {
+        const point = hit(el)
+        if (point) return point
+      }
+      if (${reveal} && candidates.length) {
+        const box = candidates[0].getBoundingClientRect()
+        if (box.top >= 0 && box.bottom <= innerHeight) return
+        candidates[0].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+        return hit(candidates[0])
+      }
     })()`
-    const result = await this.call                                  ('Runtime.evaluate', {
+    const result = await this.call                                                   ('Runtime.evaluate', {
       expression, returnByValue: true,
     })
-    return result.result?.value === true
+    return result.result?.value
+  }
+
+  /** O cursor do painel segue as posições realmente enviadas ao Chrome. */
+  async click(target        )                   { return this.point(target, true) }
+
+  async point(target        , click         , allowed                = () => true)                   {
+    const guard = () => { if (!allowed()) throw new Error('Movimento interrompido pelo usuário') }
+    for (let attempt = 0; attempt < 6; attempt++) {
+      guard()
+      const end = await this.locate(target, true)
+      if (!end) { await new Promise(r => setTimeout(r, 150)); continue }
+      const start = this.cursor ?? { x: 640, y: 400 }
+      const steps = Math.min(16, Math.max(1, Math.ceil(Math.hypot(end.x - start.x, end.y - start.y) / 32)))
+      for (let i = 1; i <= steps; i++) {
+        guard()
+        const t = (1 - Math.cos(Math.PI * i / steps)) / 2
+        const x = Math.round(start.x + t * (end.x - start.x))
+        const y = Math.round(start.y + t * (end.y - start.y))
+        await this.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+        this.mark(x, y, 'move')
+        await new Promise(r => setTimeout(r, 22))
+      }
+      const current = await this.locate(target, false)
+      if (!current || current.x !== end.x || current.y !== end.y) continue
+      guard()
+      if (click) {
+        await this.dispatchMouse(end)
+        this.mark(end.x, end.y, 'click')
+      }
+      return true
+    }
+    return false
+  }
+
+  async scroll(deltaY        )                                                                           {
+    if (!Number.isFinite(deltaY)) throw new Error('Informe deltaY em pixels')
+    const { viewport } = await this.state()
+    const x = Math.round(viewport.width / 2)
+    const y = Math.round(viewport.height / 2)
+    await this.dispatchWheel(x, y, 0, deltaY)
+    this.mark(x, y, 'scroll')
+    return this.position()
+  }
+
+  async position()                                                                           {
+    const result = await this.call                                                                                        ('Runtime.evaluate', {
+      expression: `new Promise(resolve => {
+        let last = scrollY, stable = 0, elapsed = 0
+        const timer = setInterval(() => {
+          stable = scrollY === last ? stable + 1 : 0
+          last = scrollY
+          if (stable >= 4 || ++elapsed >= 45) {
+            clearInterval(timer)
+            resolve({ scrollY, viewportHeight: innerHeight, pageHeight: document.documentElement.scrollHeight })
+          }
+        }, 40)
+      })`, awaitPromise: true, returnByValue: true,
+    })
+    return result.result.value
   }
 
   /** Digita num campo (seletor CSS) disparando input/change. */
@@ -282,9 +406,20 @@ export class BrowserPage {
     await this.call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY })
   }
 
+  async png(fullPage         )                  {
+    await this.position()
+    if (!fullPage) return this.screenshot()
+    const { cssContentSize: size } = await this.call                                                       ('Page.getLayoutMetrics')
+    if (size.width * size.height > 50000000 || size.height > 32000 || size.width > 32000) throw new Error('Página muito grande. Capture por seções usando browser_scroll.')
+    const result = await this.call                  ('Page.captureScreenshot', {
+      format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: size.width, height: size.height, scale: 1 },
+    })
+    return result.data
+  }
+
   /** Screenshot PNG em base64. */
-  async screenshot(format                 = "png")                  {
-    const result = await this.call                   ('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality: 75 } : {}) })
+  async screenshot(format                          = "png")                  {
+    const result = await this.call                   ('Page.captureScreenshot', { format, optimizeForSpeed: true, ...(format !== 'png' ? { quality: 75 } : {}) })
     if (!result.data) throw new Error('browser-interno: screenshot vazio')
     return result.data
   }
@@ -292,6 +427,37 @@ export class BrowserPage {
 
 /** Navegador interno: processo Chromium + perfil persistente + abas por chave. */
 export class InternalBrowser {
+                   recordings = new Map                      ()
+                   startingRecordings = new Set        ()
+
+  recording(key        ) { return this.recordings.get(key)?.status }
+
+  async capture(key        , fullPage = false) {
+    const page = await this.page(key)
+    const data = await page.png(fullPage)
+    return { path: savePng(this.config.captureDir, data), fullPage }
+  }
+
+  async record(key        , action        , fromAgent = false) {
+    const current = this.recordings.get(key)
+    if (this.startingRecordings.has(key)) throw new Error('Gravação iniciando')
+    if (action === 'stop' && current) return current.stop()
+    if (action === 'status') return current?.status ?? { recording: false }
+    if (action !== 'start') throw new Error('Nenhuma gravação ativa')
+    if (current?.status.recording) return current.status
+    this.startingRecordings.add(key)
+    try {
+      if (current) await current.stop()
+      const page = await this.page(key)
+      const first = await page.screenshot('webp')
+      if (fromAgent && this.manual.has(key)) throw new Error('Controle manual ativo')
+      if (this.pages.get(key) !== page) throw new Error('Aba fechada')
+      const rec = new TabRecording(this.config.captureDir, first, () => page.screenshot('webp'))
+      this.recordings.set(key, rec)
+      return rec.status
+    } finally { this.startingRecordings.delete(key) }
+  }
+
            manual = new Set        ()
           starting
                    opening = new Map                              ()
@@ -331,6 +497,7 @@ export class InternalBrowser {
     })
     socket.addEventListener('close', () => {
       if (this.cdp !== client) return
+      for (const rec of this.recordings.values()) void rec.stop()
       this.pages.clear()
       this.cdp = undefined
       client.close()
@@ -395,11 +562,15 @@ export class InternalBrowser {
   async closePage(sessionKey = 'default')                {
     const page = this.pages.get(sessionKey)
     if (!page || !this.cdp) return
+    await this.recordings.get(sessionKey)?.stop()
+    this.recordings.delete(sessionKey)
     this.pages.delete(sessionKey)
     await this.cdp.call('Target.closeTarget', { targetId: page.targetId }).catch(() => undefined)
   }
 
   async close()                {
+    await Promise.all([...this.recordings.values()].map(rec => rec.stop()))
+    this.recordings.clear()
     this.manual.clear()
     this.pages.clear()
     this.cdp?.close()

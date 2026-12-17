@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { InternalBrowser, tools, startPanelServer } from '../packages/browser-interno/lib/index.js'
@@ -26,12 +26,21 @@ test('Chrome real, painel Desktop, controle manual, histórico e duas conversas'
 }, async () => {
   const site = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/menu') {
+      res.end(`<title>menu</title><style>body{height:2400px}</style>
+        <button hidden>Sobre</button>
+        <button onclick="if(event.isTrusted)document.title='ok'">Sobre</button>
+        <div role="dialog" style="position:fixed;inset:0;background:white">
+          <button onclick="this.parentElement.remove()">Idioma</button>
+        </div>`)
+      return
+    }
     res.end('<title>' + req.url + '</title><button style="width:200px;height:100px" onclick="document.title=123">Clique</button><input style="position:absolute;left:300px;top:0;height:60px" oninput="document.title=this.value">')
   })
   await new Promise(resolve => site.listen(0, '127.0.0.1', resolve))
   const base = 'http://127.0.0.1:' + site.address().port
   const dir = await mkdtemp(join(tmpdir(), 'martelo-chrome-'))
-  const browser = new InternalBrowser({ headless: true, userDataDir: dir, timeoutMs: 6000 })
+  const browser = new InternalBrowser({ headless: true, userDataDir: dir, captureDir: dir, timeoutMs: 6000 })
   const panel = await startPanelServer(browser)
   const request = async (path, body) => {
     const response = await fetch('http://127.0.0.1:' + panel.port + '/martelo-panel/panel/' + path + '?session=A', {
@@ -75,6 +84,35 @@ test('Chrome real, painel Desktop, controle manual, histórico e duas conversas'
     assert.equal((await request('preview')).url, base + '/one')
     await request('history', { action: 'forward' })
     await waitTitle('/two')
+    await run('navigate', { url: base + '/menu' })
+    await waitTitle('menu')
+    const blocked = await run('click', { target: 'Sobre' })
+    assert.equal(blocked.clicked, false)
+    assert.match(blocked.overlayText, /Idioma/)
+    const recording = await run('record', { action: 'start' })
+    assert.equal(recording.recording, true)
+    const moves = []
+    const off = a.onCursor(() => moves.push(a.cursor))
+    assert.equal((await run('click', { target: 'Idioma' })).clicked, true)
+    assert.equal((await run('hover', { target: 'Sobre' })).hovered, true)
+    assert.equal((await run('click', { target: 'Sobre' })).clicked, true)
+    off()
+    assert.ok(moves.filter(p => p.action === 'move').length > 2)
+    assert.equal((await waitTitle('ok')).cursor.action, 'click')
+    assert.ok((await run('scroll', { deltaY: 600 })).scrollY > 0)
+    const still = await run('screenshot')
+    const full = await request('capture', { fullPage: true })
+    assert.notEqual(full.path, still.path)
+    assert.equal((await readFile(still.path)).readUInt32BE(20), 800)
+    assert.ok((await readFile(full.path)).readUInt32BE(20) >= 2400)
+    const rec = await request('record', { action: 'stop' })
+    assert.equal(rec.path, recording.path)
+    assert.ok(rec.frames > 1 && !rec.error)
+    assert.equal((await readFile(rec.path)).readUInt32BE(0), 0x1a45dfa3)
+    await run('record', { action: 'start' })
+    await request('control', { manual: true })
+    assert.equal(browser.recording('A').recording, false)
+    await assert.rejects(run('record', { action: 'start' }), /Controle manual/)
   } finally {
     await panel.close()
     await browser.close()

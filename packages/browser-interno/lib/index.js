@@ -44,11 +44,7 @@ const jsonOutput                           = {
   schema: { type: 'object' },
   render: (_args, value) => [{
     type: 'text',
-    text: JSON.stringify(
-      typeof value.pngBase64 === 'string'
-        ? { ...value, pngBase64: `[PNG base64, ${value.pngBase64.length} caracteres]` }
-        : value,
-    ),
+    text: JSON.stringify(value),
   }],
 }
 
@@ -81,7 +77,7 @@ export function tools(browser                 )                   {
     },
     {
       name: 'browser_snapshot',
-      description: 'Lê a página atual: URL, título, texto visível e links.',
+      description: 'Lê URL, título, texto, links, controles e posição da rolagem. Confira diálogos antes de clicar.',
       parameters: { type: 'object', properties: { ...sessionParam } },
       async execute(args) {
         return (await browser.page(key(args))).snapshot()
@@ -89,11 +85,30 @@ export function tools(browser                 )                   {
     },
     {
       name: 'browser_click',
-      description: 'Clica num elemento por seletor CSS ou texto visível.',
+      description: 'Move o cursor e clica no alvo visível por CSS, nome ou texto. Confira o efeito com browser_snapshot.',
       parameters: { type: 'object', properties: { target: { type: 'string' }, ...sessionParam }, required: ['target'] },
-      async execute(args) {
-        return { clicked: await (await browser.page(key(args))).click(String(args['target'])) }
+      async execute(args, exec) {
+        const session = key(args)
+        const page = await browser.page(session)
+        const clicked = await page.point(String(args.target), true, () => !browser.manual.has(session) && !exec?.signal?.aborted)
+        return clicked ? { clicked } : { clicked, overlayText: await page.obstruction() ?? '', reason: 'Alvo ausente, coberto ou instável. Confira browser_snapshot ou use browser_scroll.' }
       },
+    },
+    {
+      name: 'browser_hover',
+      description: 'Move o cursor até um alvo visível por CSS ou texto para abrir menus sem clicar.',
+      parameters: { type: 'object', properties: { target: { type: 'string' }, ...sessionParam }, required: ['target'] },
+      async execute(args, exec) {
+        const session = key(args)
+        const page = await browser.page(session)
+        return { hovered: await page.point(String(args.target), false, () => !browser.manual.has(session) && !exec?.signal?.aborted) }
+      },
+    },
+    {
+      name: 'browser_scroll',
+      description: 'Rola a aba em pixels (deltaY positivo desce, negativo sobe). Retorna posição e altura para prints por seção.',
+      parameters: { type: 'object', properties: { deltaY: { type: 'number' }, ...sessionParam }, required: ['deltaY'] },
+      async execute(args) { return (await browser.page(key(args))).scroll(Number(args.deltaY)) },
     },
     {
       name: 'browser_type',
@@ -109,11 +124,15 @@ export function tools(browser                 )                   {
     },
     {
       name: 'browser_screenshot',
-      description: 'Captura a página atual como PNG (base64).',
-      parameters: { type: 'object', properties: { ...sessionParam } },
-      async execute(args) {
-        return { pngBase64: await (await browser.page(key(args))).screenshot() }
-      },
+      description: 'Salva PNG da área visível da aba ou página inteira (fullPage) e retorna o caminho local. Use com browser_scroll para seções.',
+      parameters: { type: 'object', properties: { fullPage: { type: 'boolean' }, ...sessionParam } },
+      async execute(args) { return browser.capture(key(args), args.fullPage === true) },
+    },
+    {
+      name: 'browser_record',
+      description: 'Grava a aba atual em WebM sem áudio quando solicitado. Use start, status e stop. Retorna o caminho local. Máximo de 10 minutos.',
+      parameters: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'status', 'stop'] }, ...sessionParam }, required: ['action'] },
+      async execute(args) { return browser.record(key(args), String(args.action), true) },
     },
     {
       name: 'browser_close',
@@ -132,7 +151,7 @@ export function tools(browser                 )                   {
       if (exec?.signal?.aborted) throw new Error(`${def.name}: cancelado`)
       const session = exec?.agent?.session?.id ?? key(args)
       if (browser.manual?.has(session)) throw new Error('Controle manual ativo. Aguarde o usuário devolver a aba ao agente.')
-      return def.execute({ ...args, session })
+      return def.execute({ ...args, session }, exec)
     },
   }))
 }

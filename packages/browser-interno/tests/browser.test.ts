@@ -56,7 +56,7 @@ test('plugin: registra na costura browserUse e expõe ferramentas browser_*', as
   assert.deepEqual(registered, ['martelo-browser-interno'])
   assert.deepEqual(toolNames, [
     'browser_navigate', 'browser_snapshot', 'browser_click',
-    'browser_type', 'browser_screenshot', 'browser_close',
+    'browser_hover', 'browser_scroll', 'browser_type', 'browser_screenshot', 'browser_record', 'browser_close',
   ])
   assert.equal(browser.running, false) // preguiçoso: só sobe no primeiro uso
 })
@@ -93,7 +93,7 @@ test('apply: dispose só no teardown, não na montagem (effect setup x cleanup)'
     logger: { info: () => undefined },
   }
   apply(ctx as never, { panel: false })
-  assert.equal(registered.length, 6)
+  assert.equal(registered.length, 9)
   assert.equal(released, false, 'release rodou na montagem')
   await dispose?.()
   assert.equal(released, true)

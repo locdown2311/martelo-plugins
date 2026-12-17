@@ -32,6 +32,27 @@ ver a janela externa. O navegador inicia no primeiro uso e procura Edge, Chrome
 ou Chromium. Use executablePath para indicar outro caminho e userDataDir para
 escolher uma pasta de perfil exclusiva do plugin.
 
+## Captura e gravação
+
+O cursor verde acompanha os movimentos do agente no painel e destaca o clique.
+Ao encontrar uma janela cobrindo o alvo, confira o texto fornecido por
+browser_click e os controles de browser_snapshot antes de tentar novamente.
+
+**Capturar PNG** salva a área visível. **Página inteira** salva o conteúdo
+renderizado, até 50 megapixels e 32000 pixels por dimensão. Para páginas com
+carregamento progressivo, role até as seções antes da captura.
+
+**Gravar aba** inicia um vídeo WebM (VP8) sem áudio. **Parar** finaliza o arquivo.
+A gravação inclui a área visível do site, sem o cursor sobreposto pelo painel,
+outras janelas ou a interface do Harness. A taxa de quadros varia conforme a
+carga do Chrome. O vídeo termina ao fechar a aba do Chrome, assumir o controle
+manual ou chegar a dez minutos. Sair da vista Navegador pode manter a gravação
+ativa. Pare antes de digitar dados privados.
+
+Os arquivos ficam em `~/Martelo/Capturas` no computador que executa o host.
+A opção `captureDir` do plugin permite configurar outro diretório absoluto.
+O agente recebe o caminho do arquivo e pode mostrá-lo em uma resposta.
+
 ## Ferramentas
 
 
@@ -40,8 +61,11 @@ escolher uma pasta de perfil exclusiva do plugin.
 | `browser_navigate` | Abre URL http(s) na aba da sessão |
 | `browser_snapshot` | URL, título, texto visível e links da página |
 | `browser_click` | Clica por seletor CSS ou texto visível |
+| `browser_hover` | Move o cursor sem clicar |
+| `browser_scroll` | Rola por deltaY em pixels e informa posição e altura |
+| `browser_record` | Inicia, consulta ou encerra vídeo da aba com action igual a start, status ou stop |
 | `browser_type` | Digita num campo (seletor CSS), disparando input/change |
-| `browser_screenshot` | PNG da página em base64 |
+| `browser_screenshot` | Salva PNG da área visível ou da página inteira com fullPage e retorna o caminho |
 | `browser_close` | Fecha a aba da sessão (o perfil continua) |
 
 ## Testes

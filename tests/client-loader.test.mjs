@@ -55,3 +55,35 @@ test('exports ./client aponta para lib/client.js e dsh.client web', () => {
     for (const name of Object.keys(manifest[section] ?? {})) assert.ok(!name.startsWith('@deepseek-ai/'), name)
   }
 })
+
+test('painel desenha o cursor sobre o frame, oferece captura e oculta o cursor no controle manual', () => {
+  let registration
+  vm.runInNewContext(code, { window: { __ModuleLoader__: { load(reg) { registration = reg } } } })
+  const state = []
+  let i = 0
+  let mount
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useRef: current => ({ current }),
+    useEffect: fn => { mount = fn },
+    useState(initial) {
+      const index = i++
+      if (!(index in state)) state[index] = initial
+      return [state[index], v => { state[index] = typeof v === 'function' ? v(state[index]) : v }]
+    },
+  }
+  const plugin = registration.factory(() => react)
+  const render = () => {
+    i = 0
+    return JSON.stringify(plugin.BrowserPanel({ panelBase: '', panelToken: '' }))
+  }
+  assert.match(render(), /Capturar PNG/)
+  assert.equal(typeof mount, 'function')
+  state[0] = { data: 'jpeg', metadata: { deviceWidth: 1280, deviceHeight: 800 } }
+  state[1] = { cursor: { x: 123, y: 405, pulse: true }, media: { recording: true, durationMs: 3000 } }
+  const active = render()
+  assert.match(active, /translate\(123px,405px\)/)
+  assert.match(active, /Parar · 3 s/)
+  state[state.indexOf(false)] = true
+  assert.doesNotMatch(render(), /Cursor do agente/)
+})

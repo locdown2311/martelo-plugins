@@ -41,13 +41,15 @@ function panelPointToPage(point                                      , rendered 
 
 
 
+
+
 const styles                                = {
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 320, background: '#111', color: '#eee' },
   bar: { flexWrap: 'wrap', display: 'flex', gap: 8, padding: 8, alignItems: 'center', background: '#1c1c1c' },
   address: { minWidth: 60, flex: 1, padding: '6px 10px', borderRadius: 6, border: '1px solid #444', background: '#222', color: '#eee' },
   button: { padding: '6px 12px', borderRadius: 6, border: '1px solid #444', background: '#2a2a2a', color: '#eee', cursor: 'pointer' },
-  stage: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', outline: 'none' },
-  frame: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', cursor: 'pointer', userSelect: 'none' },
+  stage: { position: 'relative', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', outline: 'none' },
+  frame: { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer', userSelect: 'none' },
   status: { padding: '4px 10px', fontSize: 12, opacity: 0.8, background: '#1c1c1c' },
 }
 
@@ -58,6 +60,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
   const [commandError, setCommandError] = useState                    ()
   const [error, setError] = useState                    ()
   const [takeover, setTakeover] = useState(false)
+  const [saved, setSaved] = useState('')
   const editing = useRef(false)
   const revision = useRef(0)
   const queue = useRef(Promise.resolve())
@@ -110,6 +113,10 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
         setFrame(JSON.parse((event                ).data))
         setError(undefined)
       })
+      source.addEventListener('cursor', event => {
+        const cursor = JSON.parse((event                ).data)
+        setState(previous => previous && { ...previous, cursor })
+      })
       source.addEventListener('state', event => update(JSON.parse((event                ).data)))
       source.addEventListener('panel-error', event => setError(JSON.parse((event                ).data).error))
       source.onerror = fallback
@@ -136,7 +143,11 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
     queue.current = queue.current.then(async () => {
       setCommandError(undefined)
       const result = await post(path, body)
+      if (path === '/panel/record') setSaved('')
+      else if (result.path) setSaved(result.path)
+      if (result.error) setCommandError(result.error)
       if (typeof result.manual === 'boolean') {
+        if (result.manual && state?.media?.recording) setSaved('')
         revision.current++
         setTakeover(result.manual)
       }
@@ -194,6 +205,9 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
     }).catch((e) => setError((e         ).message))
   }
 
+  const cursor = !takeover && state?.cursor
+  const media = state?.media
+  const recording = media?.recording
   return h('div', { style: styles.root },
     h('div', { style: styles.bar },
       ...[['back', '←', 'Voltar'], ['forward', '→', 'Avançar'], ['reload', '↻', 'Recarregar']].map(([action, icon, title]) =>
@@ -214,6 +228,14 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
         title: 'O controle manual pausa as ferramentas do agente nesta aba',
       }, takeover ? 'Devolver ao agente' : 'Assumir controle'),
     ),
+    h('div', { style: { ...styles.bar, paddingTop: 0 } },
+      h('button', { style: styles.button, onClick: () => void command('/panel/capture', {}) }, 'Capturar PNG'),
+      h('button', { style: styles.button, onClick: () => void command('/panel/capture', { fullPage: true }) }, 'Página inteira'),
+      h('button', {
+        style: { ...styles.button, ...(recording ? { background: '#89283b' } : {}) },
+        onClick: () => void command('/panel/record', { action: recording ? 'stop' : 'start' }),
+      }, recording ? '■ Parar · ' + Math.floor(media.durationMs / 1000) + ' s' : '● Gravar aba'),
+    ),
     h('div', {
       style: styles.stage, tabIndex: 0,
       onKeyDown: (e               ) => void onKeyDown(e), 'aria-label': 'Página ao vivo',
@@ -228,7 +250,17 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
           onContextMenu: (e            ) => { e.preventDefault(); void onClick(e) },
           onWheel: (e            ) => void onWheel(e),
         })
-      : h('p', null, error ?? 'Abrindo a aba…')),
+      : h('p', null, error ?? 'Abrindo a aba…'),
+      cursor && frame && h('svg', {
+        style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' },
+        viewBox: '0 0 ' + frame.metadata.deviceWidth + ' ' + frame.metadata.deviceHeight,
+        'aria-label': 'Cursor do agente',
+      }, h('g', { style: { transform: 'translate(' + cursor.x + 'px,' + cursor.y + 'px)', transition: 'transform 120ms linear' } },
+        h('circle', { r: cursor.pulse ? 31 : 17, fill: '#20dfbc44', stroke: '#16b997', strokeWidth: 2, style: { transition: 'r 140ms' } }),
+        h('path', { d: 'M0 0 L9 36 L16 24 L29 23 Z', fill: '#0e6659', stroke: 'white', strokeWidth: 3, strokeLinejoin: 'round' }),
+      ))),
+    (saved || media?.path) && h('div', { style: { ...styles.status, overflowWrap: 'anywhere', userSelect: 'text' } },
+      media?.error || (recording ? 'Gravando · ' + media.path : 'Arquivo · ' + (saved || media?.path))),
     h('div', { style: styles.status },
       takeover ? 'Controle manual · ' : 'Agente · ', commandError ?? error ?? `${state?.title || 'Navegador interno'} — ${state?.url ?? ''} · sessão ${session}`,
       frame ? ` · frame ${frame.metadata.deviceWidth}×${frame.metadata.deviceHeight}` : ''),

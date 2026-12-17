@@ -98,10 +98,21 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
       if (req.method === 'POST' && url.pathname === '/panel/control') {
         const body = await readBody(req)
         const key = String(body.session ?? 'default')
-        if (body.manual === true) browser.manual.add(key)
+        if (body.manual === true) {
+          browser.manual.add(key)
+          if (browser.recording(key)?.recording) await browser.record(key, 'stop')
+        }
         else if (body.manual === false) browser.manual.delete(key)
         else return json(req, res, 400, { error: 'Controle inválido' })
         return json(req, res, 200, { manual: browser.manual.has(key) })
+      }
+      if (req.method === 'POST' && (url.pathname === '/panel/capture' || url.pathname === '/panel/record')) {
+        const body = await readBody(req)
+        const key = String(body.session ?? 'default')
+        const result = url.pathname === '/panel/capture'
+          ? await browser.capture(key, body.fullPage === true)
+          : await browser.record(key, String(body.action))
+        return json(req, res, 200, result)
       }
       if (req.method === 'POST' && url.pathname === '/panel/history') {
         const body = await readBody(req)
@@ -116,7 +127,7 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
         const data = await page.screenshot('jpeg')
         res.setHeader('cache-control', 'no-store')
         return json(req, res, 200, {
-          ...state, manual: browser.manual.has(session), running: true,
+          ...state, cursor: page.cursor, media: browser.recording(session), manual: browser.manual.has(session), running: true,
           frame: { data, metadata: { deviceWidth: state.viewport.width, deviceHeight: state.viewport.height } },
         })
       }
@@ -147,7 +158,7 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
           return
         }
         const state = await page.state()
-        send('state', { running: true, ...state, manual: browser.manual?.has(session) ?? false })
+        send('state', { running: true, ...state, cursor: page.cursor, media: browser.recording?.(session), manual: browser.manual?.has(session) ?? false })
         // about:blank estático não gera frame de screencast: manda um
         // screenshot inicial para a aba nunca ficar em "Abrindo a aba…".
         try {
@@ -158,17 +169,19 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
           (frame: ScreencastFrame) => send('frame', frame),
           { quality: config.screencastQuality },
         )
+        const offCursor = page.onCursor?.(() => send('cursor', page.cursor))
         let busy = false
         const refresh = setInterval(async () => {
           if (busy) return
           busy = true
           try {
-            send('state', { running: true, ...await page.state(), manual: browser.manual?.has(session) ?? false })
+            send('state', { running: true, ...await page.state(), cursor: page.cursor, media: browser.recording?.(session), manual: browser.manual?.has(session) ?? false })
           } catch { res.end() }
           finally { busy = false }
         }, 800)
         const dispose = async () => {
           if (!stops.delete(dispose)) return
+          offCursor?.()
           clearInterval(refresh)
           res.end()
           await stop()
