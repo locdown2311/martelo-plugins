@@ -8,7 +8,7 @@ fork continua sincronizável com o upstream, que está em developer preview.
 | Plugin | O que faz | Encaixe no dsh |
 |---|---|---|
 | [`@martelo/dsh-llm-key-rotation`](packages/llm-key-rotation) | Rotação de chaves entre contas no caminho real: adaptador OpenAI-compatível próprio (NIM e derivados), rodízio por disparo, teto 40/min por chave, fila, troca em 429, medidor somando tudo | adaptador em `ctx.llm` + `agent/request-error` |
-| [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno com painel ao vivo: Chromium/Edge próprio, perfil persistente, aba por conversa, ferramentas `browser_*`, screencast + "assumir o mouse" | `ctx.browserUse` + `ctx.tools` + aba React no slot `conversation.view` |
+| [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno com painel ao vivo: Chromium/Edge próprio, perfil persistente, aba por conversa, ferramentas `browser_*`, screencast + "assumir o mouse" | `ctx.browserUse` (costura `@deepseek-ai/dsh-browser-use` incluída no bundle) + `ctx.tools` + aba React no slot `conversation.view` |
 
 ## Instalar no dsh
 
@@ -46,7 +46,7 @@ npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 
 ## Estado honesto
 
-- v0.3.1 corrige a ativação no Cordis (erros "without inject/provide" na
+- v0.3.2 corrige a ativação no Cordis (erros "without inject/provide" na
   instalação): sem `export default` (o Loader descartava o `inject`),
   serviços próprios via `ctx.provide` e `credentials` opcional via `ctx.get`.
 

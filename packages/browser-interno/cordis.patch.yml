@@ -1,4 +1,6 @@
 - insert:
+    - id: browser-use
+      name: '@deepseek-ai/dsh-browser-use'
     - id: martelo-browser-interno
       name: '@martelo/dsh-browser-interno'
       config:

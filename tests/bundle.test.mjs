@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const bundles = ['.', 'packages/llm-key-rotation', 'packages/browser-interno']
-const known = new Set(['@martelo/dsh-llm-key-rotation', '@martelo/dsh-browser-interno'])
+const known = new Set(['@martelo/dsh-llm-key-rotation', '@martelo/dsh-browser-interno', '@deepseek-ai/dsh-browser-use']) // costura oficial, dependência declarada
 
 for (const dir of bundles) {
   test(`bundle instalável: ${dir}`, () => {
