@@ -48,6 +48,7 @@ export interface GenerateOptionsLike {
   stop?: string[]
   signal?: AbortSignal
   purpose?: string
+  reasoningEffort?: string
 }
 
 export interface MessageLike {
@@ -133,6 +134,14 @@ export function toWireMessages(options: GenerateOptionsLike): Record<string, unk
   return wire
 }
 
+export const REASONING_EFFORTS = [
+  { id: 'off', name: 'Off' }, { id: 'low', name: 'Low' },
+  { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' },
+] as const
+function reasoningWire(effort: string): Record<string, unknown> {
+  if (effort === 'off') return { chat_template_kwargs: { enable_thinking: false } }
+  return { reasoning_effort: effort, chat_template_kwargs: { enable_thinking: true } }
+}
 export function toWireBody(options: GenerateOptionsLike, route: AdapterRouteConfig): Record<string, unknown> {
   const model = route.models.find((m) => m.id === options.model)
   return {
@@ -146,6 +155,7 @@ export function toWireBody(options: GenerateOptionsLike, route: AdapterRouteConf
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
     ...((options.maxTokens ?? model?.maxTokens) !== undefined ? { max_tokens: options.maxTokens ?? model?.maxTokens } : {}),
     ...(options.stop?.length ? { stop: options.stop } : {}),
+    ...(options.reasoningEffort ? reasoningWire(options.reasoningEffort) : {}),
   }
 }
 
@@ -341,6 +351,7 @@ export class RotatingOpenAiAdapter {
       provider, id: model, name: found?.name ?? model, inputModalities: ['text'],
       ...(found?.contextWindow ? { context: { contextWindow: found.contextWindow } } : {}),
       ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
+      reasoning: { efforts: REASONING_EFFORTS.map((e) => ({ ...e })), defaultEffort: 'medium' },
     }
   }
 

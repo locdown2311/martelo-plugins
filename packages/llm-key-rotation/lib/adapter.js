@@ -48,6 +48,7 @@ import { KeyRotation } from './core.js'
                  
                       
                   
+                          
  
 
                               
@@ -133,6 +134,14 @@ export function toWireMessages(options                     )                    
   return wire
 }
 
+export const REASONING_EFFORTS = [
+  { id: 'off', name: 'Off' }, { id: 'low', name: 'Low' },
+  { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' },
+]         
+function reasoningWire(effort        )                          {
+  if (effort === 'off') return { chat_template_kwargs: { enable_thinking: false } }
+  return { reasoning_effort: effort, chat_template_kwargs: { enable_thinking: true } }
+}
 export function toWireBody(options                     , route                    )                          {
   const model = route.models.find((m) => m.id === options.model)
   return {
@@ -146,6 +155,7 @@ export function toWireBody(options                     , route                  
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
     ...((options.maxTokens ?? model?.maxTokens) !== undefined ? { max_tokens: options.maxTokens ?? model?.maxTokens } : {}),
     ...(options.stop?.length ? { stop: options.stop } : {}),
+    ...(options.reasoningEffort ? reasoningWire(options.reasoningEffort) : {}),
   }
 }
 
@@ -341,6 +351,7 @@ export class RotatingOpenAiAdapter {
       provider, id: model, name: found?.name ?? model, inputModalities: ['text'],
       ...(found?.contextWindow ? { context: { contextWindow: found.contextWindow } } : {}),
       ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
+      reasoning: { efforts: REASONING_EFFORTS.map((e) => ({ ...e })), defaultEffort: 'medium' },
     }
   }
 
