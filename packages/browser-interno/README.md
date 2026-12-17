@@ -1,5 +1,11 @@
 # @martelo/dsh-browser-interno
 
+## Encerramento da aba
+
+Cada conversa tem um prazo de inatividade independente. Em `config` do navegador, `idleTimeoutMs: 300000` equivale a cinco minutos. Use `0` para desativar a expiração. A contagem considera ações do painel e ferramentas do agente. Assistir à prévia ou interagir diretamente com uma janela externa não renova o prazo. Durante gravações, operações do agente e controle manual a aba fica protegida. Devolva o controle ao agente quando terminar.
+
+Use **Encerrar aba** ou `browser_close` para fechar imediatamente. O plugin também escuta os eventos de exclusão `workspace/session-deleted` e `session-manager/session-deleted` em hosts que os emitem com `sessionId`. Ao fechar a última aba gerenciada, o processo próprio termina. O perfil e os arquivos salvos permanecem em disco. Salve formulários e progresso do jogo antes de sair. O painel ocioso só volta a mostrar a página após uma nova ação.
+
 Navegador interno para o DeepSeek Harness, portado do painel Navegador do
 llama-studio (`src/browser.rs` + `ui/js/19-navegador.js`): o agente pilota um
 Chromium/Edge **próprio**, com **perfil separado e persistente** (login e

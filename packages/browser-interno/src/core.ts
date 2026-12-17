@@ -28,6 +28,7 @@ export interface BrowserConfig {
   port?: number
   /** Timeout por operação CDP (ms). */
   timeoutMs?: number
+  idleTimeoutMs?: number
 }
 
 export function validateConfig(config: BrowserConfig = {}): Required<Omit<BrowserConfig, 'executablePath'>> & Pick<BrowserConfig, 'executablePath'> {
@@ -37,7 +38,12 @@ export function validateConfig(config: BrowserConfig = {}): Required<Omit<Browse
   if (config.port !== undefined && (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535)) {
     throw new Error('browser-interno: port inválida')
   }
+  const idleTimeoutMs = config.idleTimeoutMs ?? 300_000
+  if (!Number.isInteger(idleTimeoutMs) || idleTimeoutMs < 0 || idleTimeoutMs > 2147483647) {
+    throw new Error('browser-interno: idleTimeoutMs inválido')
+  }
   return {
+    idleTimeoutMs,
     captureDir: config.captureDir ?? join(homedir(), 'Martelo', 'Capturas'),
     executablePath: config.executablePath,
     userDataDir: config.userDataDir ?? join(homedir(), '.martelo', 'browser-interno'),
@@ -441,7 +447,7 @@ export class InternalBrowser {
   async record(key: string, action: string, fromAgent = false) {
     const current = this.recordings.get(key)
     if (this.startingRecordings.has(key)) throw new Error('Gravação iniciando')
-    if (action === 'stop' && current) return current.stop()
+    if (action === 'stop' && current) { this.touch(key); return current.stop() }
     if (action === 'status') return current?.status ?? { recording: false }
     if (action !== 'start') throw new Error('Nenhuma gravação ativa')
     if (current?.status.recording) return current.status
@@ -459,6 +465,40 @@ export class InternalBrowser {
   }
 
   readonly manual = new Set<string>()
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly busy = new Map<string, number>()
+  private stopping?: Promise<void>
+
+  // Consultas do painel nunca abrem abas nem renovam o prazo.
+  peek(key: string) { return this.pages.get(key) }
+
+  touch(key: string) {
+    const delay = this.config.idleTimeoutMs
+    if (!delay || !this.pages.has(key)) return
+    clearTimeout(this.timers.get(key))
+    const timer = setTimeout(() => {
+      if (this.timers.get(key) !== timer) return
+      if (this.manual.has(key) || this.busy.has(key) || this.startingRecordings.has(key) || this.recording(key)?.recording) {
+        this.touch(key)
+        return
+      }
+      void this.closePage(key).catch(() => this.touch(key))
+    }, delay)
+    timer.unref()
+    this.timers.set(key, timer)
+  }
+
+  async during<T>(key: string, run: () => Promise<T>): Promise<T> {
+    this.busy.set(key, (this.busy.get(key) ?? 0) + 1)
+    try { return await run() }
+    finally {
+      const left = this.busy.get(key)! - 1
+      if (left) this.busy.set(key, left)
+      else this.busy.delete(key)
+      this.touch(key)
+    }
+  }
+
   private starting?: Promise<void>
   private readonly opening = new Map<string, Promise<BrowserPage>>()
   private process: ChildProcess | undefined
@@ -473,6 +513,7 @@ export class InternalBrowser {
   get running(): boolean { return this.cdp !== undefined }
 
   async start(): Promise<void> {
+    if (this.stopping) await this.stopping
     if (this.cdp) return
     this.starting ??= this.launch().finally(() => { this.starting = undefined })
     await this.starting
@@ -498,7 +539,7 @@ export class InternalBrowser {
     socket.addEventListener('close', () => {
       if (this.cdp !== client) return
       for (const rec of this.recordings.values()) void rec.stop()
-      this.pages.clear()
+      this.clearPages()
       this.cdp = undefined
       client.close()
     })
@@ -535,8 +576,9 @@ export class InternalBrowser {
   /** Aba da sessão (cria na primeira vez; cada conversa tem a sua, como no Studio). */
   async page(sessionKey = 'default'): Promise<BrowserPage> {
     await this.start()
+    if (this.stopping) await this.start()
     const existing = this.pages.get(sessionKey)
-    if (existing) return existing
+    if (existing) { this.touch(sessionKey); return existing }
     let pending = this.opening.get(sessionKey)
     if (!pending) {
       pending = this.openPage(sessionKey).finally(() => this.opening.delete(sessionKey))
@@ -556,27 +598,57 @@ export class InternalBrowser {
       width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
     }, sessionId)
     this.pages.set(sessionKey, page)
+    this.touch(sessionKey)
     return page
   }
 
   async closePage(sessionKey = 'default'): Promise<void> {
+    const pending = this.opening.get(sessionKey)
+    if (pending) await pending.catch(() => undefined)
     const page = this.pages.get(sessionKey)
+    this.manual.delete(sessionKey)
     if (!page || !this.cdp) return
-    await this.recordings.get(sessionKey)?.stop()
+    const rec = this.recordings.get(sessionKey)
+    if (rec?.status.recording) await rec.stop()
+    if (this.pages.get(sessionKey) !== page) return
+    clearTimeout(this.timers.get(sessionKey))
+    this.timers.delete(sessionKey)
     this.recordings.delete(sessionKey)
     this.pages.delete(sessionKey)
-    await this.cdp.call('Target.closeTarget', { targetId: page.targetId }).catch(() => undefined)
+    const client = this.cdp
+    await client.call('Target.closeTarget', { targetId: page.targetId }).catch(() => undefined)
+    if (client === this.cdp && !this.pages.size && !this.opening.size) await this.close()
   }
 
-  async close(): Promise<void> {
-    await Promise.all([...this.recordings.values()].map(rec => rec.stop()))
+  private clearPages() {
+    for (const timer of this.timers.values()) clearTimeout(timer)
+    this.timers.clear()
     this.recordings.clear()
     this.manual.clear()
     this.pages.clear()
-    this.cdp?.close()
+  }
+
+  close(): Promise<void> {
+    return this.stopping ??= this.shutdown().finally(() => { this.stopping = undefined })
+  }
+
+  private async shutdown() {
+    await Promise.allSettled([this.starting, ...this.opening.values()])
+    await Promise.allSettled([...this.recordings.values()].map(rec => rec.stop()))
+    this.clearPages()
+    const client = this.cdp
+    const proc = this.process
     this.cdp = undefined
-    this.process?.kill()
     this.process = undefined
+    // Deixe o Chromium salvar o perfil antes de recorrer à finalização forçada.
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { proc.kill(); resolve() }, 3000)
+        proc.once('exit', () => { clearTimeout(timer); resolve() })
+        void client?.call('Browser.close').catch(() => undefined)
+      })
+    }
+    client?.close()
   }
 }
 

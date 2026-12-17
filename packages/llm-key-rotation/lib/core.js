@@ -188,10 +188,23 @@ export class KeyRotation {
     }
     if (!best) return undefined
     this.cursors.set(route, (bestIndex + 1) % keys.length)
-    best.hits.push(at)
-    best.usedToday += 1
-    best.calls += 1
+    this.reserve(best, at)
     return best.config.ref
+  }
+
+          reserve(key          , at        ) {
+    key.hits.push(at)
+    key.usedToday += 1
+    key.calls += 1
+  }
+
+  /** O reenvio textual também consome uma vaga, sem trocar de conta. */
+  reserveRetry(route        , ref        )          {
+    const key = this.find(route, ref)
+    const at = this.now()
+    if (!key || !this.available(key, at, 'main')) return false
+    this.reserve(key, at)
+    return true
   }
 
   /** Quando a próxima vaga abre (ms desde epoch), ou undefined se há vaga. */

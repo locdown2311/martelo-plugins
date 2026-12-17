@@ -113,10 +113,48 @@ test('Chrome real, painel Desktop, controle manual, histórico e duas conversas'
     await request('control', { manual: true })
     assert.equal(browser.recording('A').recording, false)
     await assert.rejects(run('record', { action: 'start' }), /Controle manual/)
+    await request('close', {})
+    assert.equal((await request('preview')).running, false)
+    assert.ok(browser.peek('B'))
+    await browser.closePage('B')
+    assert.equal(browser.running, false)
+    await run('navigate', { url: base + '/one' })
+    await waitTitle('/one')
   } finally {
     await panel.close()
     await browser.close()
     site.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
+  }
+})
+
+test('Chrome real expira sem reabrir na leitura passiva e reinicia no próximo uso', {
+  skip: process.env.MARTELO_CHROME !== '1', timeout: 30000,
+}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'martelo-idle-'))
+  const browser = new InternalBrowser({ headless: true, userDataDir: dir, idleTimeoutMs: 600 })
+  const panel = await startPanelServer(browser)
+  try {
+    await browser.page('A')
+    const child = browser.process
+    const preview = async () => (await fetch('http://127.0.0.1:' + panel.port + '/panel/preview?session=A', {
+      headers: { 'x-martelo-panel-token': panel.token },
+    })).json()
+    assert.equal((await preview()).running, true)
+    for (let i = 0; i < 30 && browser.peek('A'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 80))
+      await preview()
+    }
+    assert.equal(browser.peek('A'), undefined)
+    await browser.stopping
+    assert.ok(child.exitCode !== null || child.signalCode !== null)
+    assert.equal((await preview()).running, false)
+    assert.equal(browser.running, false)
+    await browser.page('A')
+    assert.notEqual(browser.process, child)
+  } finally {
+    await panel.close()
+    await browser.close()
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
   }
 })

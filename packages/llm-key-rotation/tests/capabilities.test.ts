@@ -123,3 +123,59 @@ test('erro 400 dentro de SSE HTTP 200 é uma requisição inválida e não troca
   await assert.rejects(consume(adapter, qwen, [{ type: 'text', text: 'teste' }]), { code: 'INVALID_REQUEST', status: 400 })
   assert.equal(calls, 1)
 })
+const screening = () => new Response(JSON.stringify({ error: { message: 'input rejected by content safety screening' } }), { status: 422 })
+const done = () => new Response('data: [DONE]\n\n')
+const resolveAttachments = () => ({
+  async readImageRequest() { return { mediaType: 'image/jpeg', data: Buffer.from('abc') } },
+})
+
+test('422 NIM preserva os retornos paralelos, a chave e o histórico, sem reenviar a captura no turno seguinte', async () => {
+  const rotation = new KeyRotation({ routes: { nim: { keys: [{ ref: 'A1' }, { ref: 'A2' }] } } })
+  const requests: string[] = []
+  const adapter = fixture({
+    rotation, resolveAttachments,
+    fetchImpl: async (_, init) => {
+      requests.push(String(init?.body))
+      if (requests.length <= 2) assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer A1')
+      return requests.length === 1 ? screening() : done()
+    },
+  })
+  const input = { provider: 'nim', model: qwen, sessionId: 'X', messages: [
+    { role: 'assistant', content: ['1', '2'].map(id => ({ type: 'tool-call', id, name: 'ping', arguments: '{}' })) },
+    { role: 'tool', toolCallId: '1', content: [image] },
+    { role: 'tool', toolCallId: '2', content: [{ type: 'text', text: 'resultado' }] },
+  ] }
+  const initial = structuredClone(input)
+  for await (const c of adapter.stream(input)) void c
+  assert.deepEqual(input, initial)
+  assert.equal(rotation.meter('nim')?.calls, 2)
+  assert.match(requests[0], /image_url/)
+  assert.doesNotMatch(requests[1], /image_url|base64/)
+  assert.match(requests[1], /Imagem indisponível/)
+  assert.deepEqual(JSON.parse(requests[1]).messages.slice(1).map((m: { tool_call_id: string }) => m.tool_call_id), ['1', '2'])
+  const next = { ...initial, messages: [...initial.messages, { role: 'user', content: [{ type: 'text', text: 'continue' }] }] }
+  for await (const c of adapter.stream(next)) void c
+  assert.doesNotMatch(requests[2], /image_url/)
+  for await (const c of adapter.stream({ ...next, sessionId: 'Y' })) void c
+  assert.match(requests[3], /image_url/)
+  for await (const c of adapter.stream({ ...next, messages: [...next.messages, { role: 'user', content: [image] }] })) void c
+  assert.match(requests[4], /image_url/)
+})
+
+test('422 não cria loop nem altera outros erros, não memoriza falhas e respeita o limite da conta', async () => {
+  let calls = 0
+  const adapter = fixture({ resolveAttachments, fetchImpl: async () => { calls++; return screening() } })
+  await assert.rejects(consume(adapter, qwen, [image]), /sem imagens/)
+  assert.equal(calls, 2)
+  await assert.rejects(consume(adapter, qwen, [image]), /sem imagens/)
+  assert.equal(calls, 4)
+  await assert.rejects(consume(adapter, qwen, [{ type: 'text', text: 'oi' }]), /sem imagens/)
+  assert.equal(calls, 5)
+  const other = fixture({ resolveAttachments, fetchImpl: async () => { calls++; return new Response('formato', { status: 422 }) } })
+  await assert.rejects(consume(other, qwen, [image]), /formato/)
+  assert.equal(calls, 6)
+  const limited = fixture({ rotation: new KeyRotation({ routes: { nim: { keys: [{ ref: 'a', daily: 1 }] } } }),
+    resolveAttachments, fetchImpl: async () => { calls++; return screening() } })
+  await assert.rejects(consume(limited, qwen, [image]), /Sem vaga/)
+  assert.equal(calls, 7)
+})

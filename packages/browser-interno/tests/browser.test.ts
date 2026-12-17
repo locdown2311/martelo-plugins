@@ -98,3 +98,39 @@ test('apply: dispose só no teardown, não na montagem (effect setup x cleanup)'
   await dispose?.()
   assert.equal(released, true)
 })
+
+test('inatividade isola abas e respeita operação, controle manual e gravação', async t => {
+  assert.equal(validateConfig().idleTimeoutMs, 300000)
+  assert.throws(() => validateConfig({ idleTimeoutMs: -1 }), /idleTimeoutMs/)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const browser = new InternalBrowser({ idleTimeoutMs: 100 })
+  const closed: string[] = []
+  const state = browser as any
+  state.cdp = {
+    async call(method: string, args: { targetId: string }) { if (method === 'Target.closeTarget') closed.push(args.targetId) },
+    close() {},
+  }
+  for (const key of ['idle', 'manual', 'record', 'busy']) {
+    state.pages.set(key, { targetId: key })
+    browser.touch(key)
+  }
+  browser.manual.add('manual')
+  state.recordings.set('record', { status: { recording: true }, async stop() {} })
+  const busy = Promise.withResolvers<void>()
+  const active = browser.during('busy', () => busy.promise)
+  t.mock.timers.tick(99)
+  assert.ok(browser.peek('idle'))
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(closed, ['idle'])
+  assert.ok(browser.running)
+  browser.manual.clear()
+  state.recordings.clear()
+  busy.resolve()
+  await active
+  t.mock.timers.tick(100)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(closed.sort(), ['busy', 'idle', 'manual', 'record'])
+  assert.equal(browser.running, false)
+  assert.equal(state.timers.size, 0)
+})

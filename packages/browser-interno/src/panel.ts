@@ -95,6 +95,11 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
     if (config.requireToken !== false && !authorized(req, url, token)) return json(req, res, 401, { error: 'token inválido' })
     try {
       const session = String(url.searchParams.get('session') ?? 'default')
+      if (req.method === 'POST' && url.pathname === '/panel/close') {
+        const body = await readBody(req)
+        await browser.closePage(String(body.session ?? 'default'))
+        return json(req, res, 200, { running: false, manual: false })
+      }
       if (req.method === 'POST' && url.pathname === '/panel/control') {
         const body = await readBody(req)
         const key = String(body.session ?? 'default')
@@ -104,6 +109,7 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
         }
         else if (body.manual === false) browser.manual.delete(key)
         else return json(req, res, 400, { error: 'Controle inválido' })
+        browser.touch(key)
         return json(req, res, 200, { manual: browser.manual.has(key) })
       }
       if (req.method === 'POST' && (url.pathname === '/panel/capture' || url.pathname === '/panel/record')) {
@@ -120,20 +126,23 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
         await page.history(String(body.action))
         return json(req, res, 200, { ok: true })
       }
+      const inactive = { running: false, manual: false, url: '', title: '', viewport: { width: 1280, height: 800 } }
       // Resposta finita para o protocolo do Desktop e fallback sem EventSource.
       if (req.method === 'GET' && url.pathname === '/panel/preview') {
-        const page = await browser.page(session)
+        const page = browser.peek(session)
+        res.setHeader('cache-control', 'no-store')
+        if (!page) return json(req, res, 200, inactive)
         const state = await page.state()
         const data = await page.screenshot('jpeg')
-        res.setHeader('cache-control', 'no-store')
         return json(req, res, 200, {
           ...state, cursor: page.cursor, media: browser.recording(session), manual: browser.manual.has(session), running: true,
           frame: { data, metadata: { deviceWidth: state.viewport.width, deviceHeight: state.viewport.height } },
         })
       }
       if (req.method === 'GET' && url.pathname === '/panel/state') {
-        if (!browser.running) return json(req, res, 200, { running: false, url: '', title: '', viewport: { width: 1280, height: 800 } })
-        const state = await (await browser.page(session)).state()
+        const page = browser.peek(session)
+        if (!page) return json(req, res, 200, inactive)
+        const state = await page.state()
         return json(req, res, 200, { running: true, ...state })
       }
       if (req.method === 'GET' && url.pathname === '/panel/frames') {
@@ -147,17 +156,20 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
         const send = (event: string, value: unknown) => {
           if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
         }
-        let page
+        const page = browser.peek(session)
+        if (!page) {
+          send('state', inactive)
+          res.end()
+          return
+        }
+        let state
         try {
-          page = await browser.page(session)
+          state = await page.state()
         } catch (error) {
-          // Falha ao lançar o Chromium vira evento nomeado, não SSE mudo:
-          // a aba mostra a causa real em vez de "desconectado" genérico.
           send('panel-error', { error: (error as Error).message })
           res.end()
           return
         }
-        const state = await page.state()
         send('state', { running: true, ...state, cursor: page.cursor, media: browser.recording?.(session), manual: browser.manual?.has(session) ?? false })
         // about:blank estático não gera frame de screencast: manda um
         // screenshot inicial para a aba nunca ficar em "Abrindo a aba…".
@@ -187,7 +199,7 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
           await stop()
         }
         stops.add(dispose)
-        res.once('close', () => void dispose())
+        res.once('close', () => void dispose().catch(() => undefined))
         if (res.destroyed) await dispose()
         return
       }

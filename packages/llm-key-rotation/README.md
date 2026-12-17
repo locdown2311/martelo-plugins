@@ -3,6 +3,12 @@
 Rotação de chaves de API por folga para o DeepSeek Harness, portada do
 llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
 
+## Recuperação de imagens no NIM
+
+Quando o endpoint oficial NIM responde HTTP 422 com `input rejected by content safety screening` a uma requisição com imagens, o adaptador tenta uma vez sem as imagens, na mesma conta e dentro da cota. Como a resposta não identifica qual imagem causou o erro, a tentativa textual substitui todas as imagens enviadas por avisos. O agente não terá acesso aos detalhes visuais delas. Texto, chamadas e resultados de ferramentas permanecem na conversa. O plugin não apaga arquivos nem edita o histórico do DSH.
+
+A recuperação bem-sucedida guarda em memória até 512 identificadores calculados a partir do histórico e do anexo. O mesmo trecho não reenvia a imagem. Uma nova ocorrência, uma compactação do histórico ou um reinício podem enviá-la novamente. A falha sem imagens é exibida ao usuário. Não há repetição depois do início da resposta.
+
 ## Como funciona
 
 - **Várias chaves por rota — uma por conta** — cada uma com teto por minuto

@@ -75,6 +75,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
     const controller = new AbortController()
     const update = (next            ) => {
       setState(next)
+      if (!next.running) setFrame(undefined)
       if (!editing.current) setAddress(next.url === 'about:blank' ? '' : next.url)
       setTakeover(next.manual)
     }
@@ -88,6 +89,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? 'HTTP ' + response.status)
         const next = await response.json()
         if (!closed && current === revision.current) {
+          if (!next.running) delay = 1000
           update(next)
           setFrame(next.frame)
           setError(undefined)
@@ -143,6 +145,11 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
     queue.current = queue.current.then(async () => {
       setCommandError(undefined)
       const result = await post(path, body)
+      if (path === '/panel/close') {
+        setFrame(undefined)
+        setState(undefined)
+        setAddress('')
+      }
       if (path === '/panel/record') setSaved('')
       else if (result.path) setSaved(result.path)
       if (result.error) setCommandError(result.error)
@@ -229,6 +236,11 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
       }, takeover ? 'Devolver ao agente' : 'Assumir controle'),
     ),
     h('div', { style: { ...styles.bar, paddingTop: 0 } },
+      h('button', {
+        style: styles.button, disabled: !state?.running || recording,
+        title: recording ? 'Pare a gravação antes de encerrar' : 'Fecha somente a aba desta conversa',
+        onClick: () => void command('/panel/close', {}),
+      }, 'Encerrar aba'),
       h('button', { style: styles.button, onClick: () => void command('/panel/capture', {}) }, 'Capturar PNG'),
       h('button', { style: styles.button, onClick: () => void command('/panel/capture', { fullPage: true }) }, 'Página inteira'),
       h('button', {
@@ -239,7 +251,7 @@ function BrowserPanel({ panelBase, panelToken, session = 'default' }            
     h('div', {
       style: styles.stage, tabIndex: 0,
       onKeyDown: (e               ) => void onKeyDown(e), 'aria-label': 'Página ao vivo',
-    }, state?.url === 'about:blank' && !error
+    }, (!state?.running || state.url === 'about:blank') && !error
       ? h('p', null, 'Digite um endereço ou peça ao agente para abrir uma página.')
       : frame
       ? h('img', {

@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## 0.3.13 — 17/12/2026
+
+- Navegador interno fecha abas após cinco minutos de inatividade e encerra o processo próprio após a última. O painel agora tem a ação **Encerrar aba**. Controle manual e gravações suspendem a expiração.
+- O adaptador NIM recupera o turno depois de HTTP 422 de triagem com imagens. Ele repete uma vez sem as imagens na mesma conta e preserva os anexos locais.
+- Para atualizar, recarregue o bundle e reinicie o DSH. Configurações antigas usam o prazo padrão automaticamente.
+
 ## [0.3.12](https://github.com/locdown2311/martelo-plugins/compare/177420e...v0.3.12) — 17/12/2026
 
 ### NVIDIA NIM

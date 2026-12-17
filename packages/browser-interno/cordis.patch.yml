@@ -5,3 +5,4 @@
       name: '@martelo/dsh-browser-interno'
       config:
         headless: true
+        idleTimeoutMs: 300000

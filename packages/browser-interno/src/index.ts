@@ -52,6 +52,7 @@ interface PluginContext {
   browserUse: { register(name: string): () => Promise<void> }
   tools: { register(tool: ToolDefinition): unknown }
   effect(fn: () => (() => void) | Promise<void>, label?: string): unknown
+  on?(event: string, listener: (payload: { sessionId?: string }) => Promise<void>): unknown
   provide?(name: string, value: unknown): () => void
   set?(name: string, value: unknown): void
   logger?: { info(...args: unknown[]): void }
@@ -77,7 +78,7 @@ export function tools(browser: InternalBrowser): ToolDefinition[] {
     },
     {
       name: 'browser_snapshot',
-      description: 'Lê URL, título, texto, links, controles e posição da rolagem. Confira diálogos antes de clicar.',
+      description: 'Lê URL, título, texto, links, controles e posição da rolagem. Prefira esta leitura textual quando não precisar de detalhes visuais. Confira diálogos antes de clicar.',
       parameters: { type: 'object', properties: { ...sessionParam } },
       async execute(args) {
         return (await browser.page(key(args))).snapshot()
@@ -151,7 +152,8 @@ export function tools(browser: InternalBrowser): ToolDefinition[] {
       if (exec?.signal?.aborted) throw new Error(`${def.name}: cancelado`)
       const session = exec?.agent?.session?.id ?? key(args)
       if (browser.manual?.has(session)) throw new Error('Controle manual ativo. Aguarde o usuário devolver a aba ao agente.')
-      return def.execute({ ...args, session }, exec)
+      const run = () => def.execute({ ...args, session }, exec)
+      return browser.during ? browser.during(session, run) : run()
     },
   }))
 }
@@ -161,6 +163,13 @@ export function apply(ctx: PluginContext, config: Config = {}): InternalBrowser 
   validateConfig(config)
   const browser = new InternalBrowser(config)
   const release = ctx.browserUse.register('martelo-browser-interno')
+  // Alguns hosts só arquivam. Fechar ao receber exclusão definitiva,
+  // nunca ao alternar a conversa ou desmontar o painel.
+  for (const event of ['workspace/session-deleted', 'session-manager/session-deleted']) {
+    ctx.on?.(event, async payload => {
+      if (typeof payload?.sessionId === 'string') await browser.closePage(payload.sessionId)
+    })
+  }
   for (const tool of tools(browser)) {
     try { ctx.tools.register(tool) } catch (error) {
       ctx.logger?.info?.(`browser-interno: ferramenta ${tool.name} não registrada (${(error as Error).message})`)

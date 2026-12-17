@@ -14,6 +14,7 @@
  */
 
 import { capabilities, describe, reasoningParams } from './capabilities.js'
+import { createHash } from 'node:crypto'
 import { KeyRotation } from './core.js'
 
 
@@ -36,6 +37,7 @@ import { KeyRotation } from './core.js'
 
 
 /** Resolve o valor de uma referência de credencial na hora do disparo. */
+
 
 
 
@@ -137,6 +139,10 @@ const NIM_DEFAULTS = new Map                ([
 /** Rota NIM pronta: só declarar modelos; baseURL é a da NVIDIA. */
 export function nimRoute(models                      )                     {
   return { displayName: 'NVIDIA NIM (rotação de chaves)', baseURL: NIM_BASE_URL, models }
+}
+
+function omittedImage()            {
+  return { type: 'text', text: '\n[Imagem indisponível após erro 422 do NIM. Não presuma seu conteúdo. Se precisar, peça uma descrição textual.]\n' }
 }
 
 function textOf(blocks                      )         {
@@ -504,6 +510,29 @@ export class RotatingOpenAiAdapter {
     }
   }
 
+  // Só hashes de ocorrências, nunca bytes ou texto. O prefixo distingue
+  // conversas sem sessionId e mantém a identificação quando chegam novos turnos.
+                   omitted = new Set        ()
+
+          prepareImages(options                     ) {
+    const prefix = createHash('sha256').update(JSON.stringify([options.provider, options.model, options.sessionId]))
+    const occurrences = new Map                   ()
+    const messages = options.messages.map(message => {
+      prefix.update(JSON.stringify([message.role, message.toolCallId]))
+      const content = message.content.map(block => {
+        prefix.update(JSON.stringify([block.type, block.text, block.id, block.attachment?.attachmentId]))
+        if (block.type !== 'image' || block.offloaded) return block
+        const key = prefix.copy().digest('hex')
+        if (this.omitted.has(key)) return omittedImage()
+        const copy = { ...block }
+        occurrences.set(copy, key)
+        return copy
+      })
+      return { ...message, content }
+    })
+    return { prepared: { ...options, messages }, occurrences }
+  }
+
           async requestImages(options                     , route                    ) {
     const images = new Map                   ()
     const urls = new Map                ()
@@ -538,17 +567,23 @@ export class RotatingOpenAiAdapter {
     const route = this.deps.routes[options.provider]
     if (!route) throw new AdapterError(`rota "${options.provider}" não é deste adaptador`, 'NO_ADAPTER')
     const fetchImpl = this.deps.fetchImpl ?? fetch
-    const images = await this.requestImages(options, route)
+    const nim = route.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL
+    const { prepared, occurrences } = nim && options.messages.some(m => m.content.some(b => b.type === 'image'))
+      ? this.prepareImages(options) : { prepared: options, occurrences: new Map                   () }
+    const images = await this.requestImages(prepared, route)
     options.signal?.throwIfAborted()
-    const body = JSON.stringify(toWireBody(options, route, images))
+    let body = JSON.stringify(toWireBody(prepared, route, images))
+    let retryRef
+    let recovery
     const maxAttempts = route.maxKeyAttempts ?? Number.POSITIVE_INFINITY
     let attempts = 0
     let lastError
 
-    while (attempts < maxAttempts) {
-      attempts += 1
-      // O pool decide a conta deste disparo: rodízio + teto + fila.
-      const ref = await this.deps.rotation.acquireAsync(options.provider)
+    while (retryRef || attempts < maxAttempts) {
+      options.signal?.throwIfAborted()
+      if (!retryRef) attempts += 1
+      const ref         = retryRef ?? await this.deps.rotation.acquireAsync(options.provider)
+      retryRef = undefined
       const secret = await this.deps.resolveCredential(ref)
       if (!secret) {
         const { rotate } = this.deps.rotation.recordFailure(options.provider, ref, 'MISSING_CREDENTIAL')
@@ -577,6 +612,25 @@ export class RotatingOpenAiAdapter {
       }
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => '')
+        if (nim && response.status === 422 && /input rejected by content safety screening/iu.test(text)) {
+          if (!recovery && occurrences.size) {
+            options.signal?.throwIfAborted()
+            if (!this.deps.rotation.reserveRetry(options.provider, ref)) {
+              throw new AdapterError('NIM 422 com imagem. Sem vaga na mesma conta para repetir sem imagens. Tente novamente mais tarde.', 'INVALID_REQUEST', 422)
+            }
+            // Reconstruir a partir dos blocos mantém o vínculo tool_call_id,
+            // inclusive em ferramentas paralelas. Nenhuma ferramenta é reexecutada.
+            const messages = prepared.messages.map(message => ({
+              ...message, content: message.content.map(block => occurrences.has(block) ? omittedImage() : block),
+            }))
+            recovery = [...occurrences.values()]
+            body = JSON.stringify(toWireBody({ ...options, messages }, route))
+            retryRef = ref
+            this.deps.logger?.warn?.('NIM 422: repetindo uma vez sem imagens. Anexos preservados.', recovery.length)
+            continue
+          }
+          throw new AdapterError('NIM 422: a triagem rejeitou a entrada sem imagens. Revise o contexto da conversa.', 'INVALID_REQUEST', 422)
+        }
         // Alguns modelos só informam o limite efetivo ao recusar um contexto longo.
         // Não repetir a chamada nem confundir tokens solicitados com a capacidade.
         if (response.status === 400 && route.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL
@@ -606,6 +660,10 @@ export class RotatingOpenAiAdapter {
       try {
         for await (const chunk of parseSseStream(response.body                             , options.signal)) {
           if (chunk.type === 'usage') tokens = chunk.usage.totalTokens ?? chunk.usage.inputTokens + chunk.usage.outputTokens
+          if (chunk.type === 'finish' && recovery) {
+            for (const key of recovery) this.omitted.add(key)
+            while (this.omitted.size > 512) this.omitted.delete(this.omitted.values().next().value )
+          }
           yield chunk
         }
       } catch (error) {

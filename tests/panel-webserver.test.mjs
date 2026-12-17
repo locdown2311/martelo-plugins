@@ -85,7 +85,7 @@ test('rota do painel registra quando o webServer sobe DEPOIS do plugin (corrida)
   } finally { server.close() }
 })
 
-test('frames sem Chromium vira panel-error nomeado, não SSE mudo', async () => {
+test('painel ocioso informa estado sem iniciar Chromium', async () => {
   const ctx = fakeCtx()
   const webServer = fakeWebServer()
   ctx._provide('webServer', webServer)
@@ -96,7 +96,11 @@ test('frames sem Chromium vira panel-error nomeado, não SSE mudo', async () => 
     assert.equal(res.status, 200)
     assert.match(res.headers.get('content-type'), /text\/event-stream/)
     const body = await res.text()
-    assert.match(body, /event: panel-error/)
-    assert.match(body, /error/)
+    assert.match(body, /event: state/)
+    assert.match(body, /"running":false/)
+    for (const endpoint of ['preview', 'state']) {
+      const response = await fetch(base + '/martelo-panel/panel/' + endpoint)
+      assert.equal((await response.json()).running, false)
+    }
   } finally { server.close() }
 })

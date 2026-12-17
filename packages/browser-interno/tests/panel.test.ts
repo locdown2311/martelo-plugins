@@ -106,7 +106,7 @@ test('canal do painel: token, estado, frames SSE e input despachado', async () =
       return async () => undefined
     },
   }
-  const fakeBrowser = { running: true, page: async () => fakePage } as unknown as InternalBrowser
+  const fakeBrowser = { running: true, peek: () => fakePage, page: async () => fakePage } as unknown as InternalBrowser
   const panel = await startPanelServer(fakeBrowser, { panelToken: 'segredo-do-painel' })
   try {
     const base = `http://127.0.0.1:${panel.port}`
