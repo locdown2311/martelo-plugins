@@ -1,0 +1,419 @@
+/**
+ * Adaptador OpenAI-compatível próprio, registrado em `ctx.llm` pelo contrato
+ * de adaptador do dsh (`LlmAdapter`: providerInfo/listModels/resolveModel/
+ * stream emitindo StreamChunk). É ele que põe o pool no caminho real: a cada
+ * disparo, `acquireAsync()` escolhe a chave da próxima conta (rodízio, teto
+ * por chave na janela deslizante, fila quando todas no teto), a credencial é
+ * resolvida pela seam do dsh só na hora do pedido, e 429/quota/credencial
+ * põem a chave em cooldown e tentam a próxima dentro da mesma requisição —
+ * desde que nenhum chunk tenha sido emitido ainda (depois do primeiro chunk,
+ * trocar duplicaria saída; aí o erro sobe para o loop do dsh).
+ *
+ * Serve NIM e derivados: qualquer endpoint Chat Completions compatível
+ * (`POST {baseURL}/chat/completions`, SSE `data:`), com tool calls e usage.
+ */
+
+import { KeyRotation } from './core.js'
+
+                                     
+            
+               
+                        
+                    
+ 
+
+                                     
+                                                            
+                      
+                                                                         
+                 
+                              
+                                                                              
+                                  
+                                                                                
+                         
+ 
+
+/** Resolve o valor de uma referência de credencial na hora do disparo. */
+                                                                             
+
+                                      
+                  
+               
+                                  
+                 
+                                                                                               
+                      
+                    
+                 
+                      
+                  
+ 
+
+                              
+              
+                               
+                     
+                   
+ 
+
+                            
+              
+               
+             
+               
+                    
+                        
+ 
+
+                             
+                                                             
+                                                       
+                                                            
+                                                                                                 
+                                                          
+                                                                                                                           
+                                                                                                                                             
+
+export class AdapterError extends Error {
+           code        
+           status         
+           providerRetryAfterMs         
+  constructor(message        , code        , status         , providerRetryAfterMs         ) {
+    super(message)
+    this.name = 'LlmError'
+    this.code = code
+    this.status = status
+    this.providerRetryAfterMs = providerRetryAfterMs
+    ;(this                         ).failure = {
+      message, code,
+      ...(status === undefined ? {} : { status }),
+      ...(providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs }),
+    }
+  }
+}
+
+const NIM_BASE_URL = 'https://integrate.api.nvidia.com/v1'
+
+/** Rota NIM pronta: só declarar modelos; baseURL é a da NVIDIA. */
+export function nimRoute(models                      )                     {
+  return { displayName: 'NVIDIA NIM (rotação de chaves)', baseURL: NIM_BASE_URL, models }
+}
+
+function textOf(blocks                      )         {
+  return blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('')
+}
+
+/** Mensagens do dsh → Chat Completions (system/developer/user/assistant/tool). */
+export function toWireMessages(options                     )                            {
+  const wire                            = []
+  if (options.system) wire.push({ role: 'system', content: options.system })
+  for (const message of options.messages) {
+    if (message.role === 'tool') {
+      wire.push({ role: 'tool', tool_call_id: message.toolCallId ?? '', content: textOf(message.content) })
+      continue
+    }
+    if (message.role === 'assistant') {
+      const toolCalls = message.content.filter((b) => b.type === 'tool-call').map((b) => ({
+        id: b.id ?? '', type: 'function',
+        function: { name: b.name ?? '', arguments: b.arguments ?? '{}' },
+      }))
+      const text = textOf(message.content)
+      wire.push({
+        role: 'assistant',
+        content: text || null,
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+      })
+      continue
+    }
+    const role = message.role === 'developer' ? 'system' : message.role
+    const text = textOf(message.content)
+    if (text) wire.push({ role, content: text })
+  }
+  return wire
+}
+
+export function toWireBody(options                     , route                    )                          {
+  const model = route.models.find((m) => m.id === options.model)
+  return {
+    model: options.model,
+    messages: toWireMessages(options),
+    stream: true,
+    stream_options: { include_usage: true },
+    ...(options.tools?.length
+      ? { tools: options.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
+      : {}),
+    ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+    ...((options.maxTokens ?? model?.maxTokens) !== undefined ? { max_tokens: options.maxTokens ?? model?.maxTokens } : {}),
+    ...(options.stop?.length ? { stop: options.stop } : {}),
+  }
+}
+
+/** HTTP → código da taxonomia do dsh. */
+export function failureCodeFor(status        , bodyText        )         {
+  if (status === 429) return /quota|exceeded|billing/iu.test(bodyText) ? 'QUOTA' : 'RATE_LIMIT'
+  if (status === 401 || status === 403) return 'INVALID_CREDENTIAL'
+  if (status === 404) return 'UNKNOWN_MODEL'
+  if (status >= 500) return 'PROVIDER_ERROR'
+  return 'INVALID_REQUEST'
+}
+
+export function parseRetryAfterMs(header               , now = Date.now())                     {
+  if (!header) return undefined
+  const seconds = Number(header)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds * 1000)
+  const at = Date.parse(header)
+  return Number.isFinite(at) && at > now ? at - now : undefined
+}
+
+                     
+                         
+                                   
+                                                                                                  
+ 
+
+/**
+ * Traduz o SSE Chat Completions para StreamChunk do dsh. Blocos: reasoning,
+ * texto e cada tool call ganham índice próprio na ordem de aparição.
+ */
+export async function* parseSseStream(
+  body                           ,
+  signal              ,
+)                                 {
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let nextIndex = 0
+  const open = new Map                                             ()
+  let finishKind = 'stop'
+  let usage                             
+
+  const ensure = function* (key        , blockType        , block           )                            {
+    if (!open.has(key)) {
+      const index = nextIndex++
+      open.set(key, { index, block })
+      yield { type: 'block-start', index, blockType }
+    }
+  }
+
+  for await (const bytes of body) {
+    if (signal?.aborted) throw new AdapterError('requisição abortada', 'ABORTED')
+    buffer += decoder.decode(bytes, { stream: true })
+    let cut        
+    while ((cut = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, cut).trim()
+      buffer = buffer.slice(cut + 1)
+      if (!line.startsWith('data:')) continue
+      const data = line.slice(5).trim()
+      if (data === '[DONE]') continue
+      let parsed   
+                                                                        
+                                                                                                                                                        
+                                    
+       
+      try { parsed = JSON.parse(data) } catch { continue }
+      if (parsed.error?.message) throw new AdapterError(parsed.error.message, 'PROVIDER_ERROR')
+      if (parsed.usage) {
+        usage = {
+          type: 'usage',
+          usage: {
+            inputTokens: parsed.usage.prompt_tokens ?? 0,
+            outputTokens: parsed.usage.completion_tokens ?? 0,
+            ...(parsed.usage.total_tokens !== undefined ? { totalTokens: parsed.usage.total_tokens } : {}),
+            ...(parsed.usage.completion_tokens_details?.reasoning_tokens !== undefined
+              ? { reasoningTokens: parsed.usage.completion_tokens_details.reasoning_tokens } : {}),
+          },
+        }
+      }
+      const choice = parsed.choices?.[0]
+      if (!choice) continue
+      const delta = choice.delta ?? {}
+      if (delta.reasoning_content) {
+        yield* ensure('reasoning', 'reasoning', { type: 'reasoning', text: '' })
+        const entry = open.get('reasoning')                                       
+        entry.block.text = (entry.block.text ?? '') + delta.reasoning_content
+        yield { type: 'reasoning-delta', index: entry.index, text: delta.reasoning_content }
+      }
+      if (delta.content) {
+        yield* ensure('text', 'text', { type: 'text', text: '' })
+        const entry = open.get('text')                                       
+        entry.block.text = (entry.block.text ?? '') + delta.content
+        yield { type: 'text-delta', index: entry.index, text: delta.content }
+      }
+      for (const call of delta.tool_calls ?? []) {
+        const key = `tool:${call.index ?? 0}`
+        yield* ensure(key, 'tool-call', { type: 'tool-call', id: call.id ?? '', name: call.function?.name ?? '', arguments: '' })
+        const entry = open.get(key)                                       
+        if (call.id) entry.block.id = call.id
+        if (call.function?.name) entry.block.name = call.function.name
+        const argsDelta = call.function?.arguments ?? ''
+        entry.block.arguments = (entry.block.arguments ?? '') + argsDelta
+        yield {
+          type: 'tool-call-delta', index: entry.index, id: String(entry.block.id ?? ''),
+          ...(call.function?.name ? { name: call.function.name } : {}),
+          argumentsDelta: argsDelta,
+        }
+      }
+      if (choice.finish_reason) {
+        finishKind = choice.finish_reason === 'tool_calls' ? 'tool-calls'
+          : choice.finish_reason === 'length' ? 'max-tokens' : 'stop'
+      }
+    }
+  }
+  for (const { index, block } of [...open.values()].sort((a, b) => a.index - b.index)) {
+    yield { type: 'block-end', index, block }
+  }
+  if (usage) yield usage
+  yield { type: 'finish', reason: { kind: finishKind } }
+}
+
+                              
+                       
+                                            
+                                       
+                          
+                                                                             
+ 
+
+/**
+ * Adaptador no formato do `LlmAdapter` do dsh (estrutural: sem importar o
+ * pacote, para o plugin instalar fora do monorepo deles).
+ */
+export class RotatingOpenAiAdapter {
+                   deps             
+
+  constructor(deps             ) {
+    for (const [route, config] of Object.entries(deps.routes)) {
+      if (!/^https?:\/\//u.test(config.baseURL)) throw new Error(`llm-key-rotation: baseURL inválida na rota "${route}"`)
+      if (!config.models?.length) throw new Error(`llm-key-rotation: rota "${route}" sem modelos`)
+    }
+    this.deps = deps
+  }
+
+  providerInfo(provider        )                               {
+    return { id: provider, name: this.deps.routes[provider]?.displayName ?? provider }
+  }
+
+  /** O runtime chama no registro da rota (prepareRoutes); undefined = política padrão. */
+  providerRetryPolicy(_provider        )            {
+    return undefined
+  }
+
+  /** Sem precificação de imagem: o medidor usa a estimativa neutra dele. */
+  imageRequestPricing(_provider        , _model        )            {
+    return undefined
+  }
+
+  /** Sem projeção própria: a imagem vai nas dimensões/bytes originais. */
+  imageRequestTarget(
+    _provider        ,
+    _model        ,
+    image                                                  ,
+  )                                                                                     {
+    return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
+  }
+
+  /**
+   * O runtime despacha por aqui (llm.prepareCall/stream), não direto no
+   * stream: sem este método o primeiro disparo quebra. Equivale ao da
+   * classe base LlmAdapter, que este adaptador estrutural não herda.
+   */
+  async prepareCall(
+    provider        ,
+    model        ,
+    signal              ,
+  )                                                                                                                        {
+    signal?.throwIfAborted()
+    return {
+      model: await this.resolveModel(provider, model),
+      stream: (options) => this.stream(options),
+    }
+  }
+
+  async listModels(provider        )                                                                                       {
+    return (this.deps.routes[provider]?.models ?? []).map((m) => ({
+      provider, id: m.id, name: m.name ?? m.id, inputModalities: ['text'],
+    }))
+  }
+
+  async resolveModel(provider        , model        )                                   {
+    const found = this.deps.routes[provider]?.models.find((m) => m.id === model)
+    return {
+      provider, id: model, name: found?.name ?? model, inputModalities: ['text'],
+      ...(found?.contextWindow ? { context: { contextWindow: found.contextWindow } } : {}),
+      ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
+    }
+  }
+
+  async *stream(options                     )                                 {
+    const route = this.deps.routes[options.provider]
+    if (!route) throw new AdapterError(`rota "${options.provider}" não é deste adaptador`, 'NO_ADAPTER')
+    const fetchImpl = this.deps.fetchImpl ?? fetch
+    const body = JSON.stringify(toWireBody(options, route))
+    const maxAttempts = route.maxKeyAttempts ?? Number.POSITIVE_INFINITY
+    let attempts = 0
+    let lastError                          
+
+    while (attempts < maxAttempts) {
+      attempts += 1
+      // O pool decide a conta deste disparo: rodízio + teto + fila.
+      const ref = await this.deps.rotation.acquireAsync(options.provider)
+      const secret = await this.deps.resolveCredential(ref)
+      if (!secret) {
+        const { rotate } = this.deps.rotation.recordFailure(options.provider, ref, 'MISSING_CREDENTIAL')
+        lastError = new AdapterError(`credencial "${ref}" não resolvida`, 'MISSING_CREDENTIAL')
+        if (rotate && attempts < maxAttempts) continue
+        throw lastError
+      }
+      let response          
+      try {
+        response = await fetchImpl(`${route.baseURL.replace(/\/+$/u, '')}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'user-agent': process.env.DSH_USER_AGENT_SUFFIX
+              ? `deepseek-harness (+https://github.com/deepseek-ai/deepseek-harness) ${process.env.DSH_USER_AGENT_SUFFIX}`
+              : 'deepseek-harness (+https://github.com/deepseek-ai/deepseek-harness)',
+            authorization: `Bearer ${secret}`,
+            ...(route.headers ?? {}),
+          },
+          body,
+          signal: options.signal,
+        })
+      } catch (error) {
+        if (options.signal?.aborted) throw new AdapterError('requisição abortada', 'ABORTED')
+        throw new AdapterError(`falha de rede para ${options.provider}: ${(error         ).message}`, 'NETWORK')
+      }
+      if (!response.ok || !response.body) {
+        const text = await response.text().catch(() => '')
+        const code = failureCodeFor(response.status, text)
+        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'))
+        const { rotate } = this.deps.rotation.recordFailure(options.provider, ref, code, retryAfterMs)
+        lastError = new AdapterError(
+          `${options.provider} respondeu ${response.status}${text ? `: ${text.slice(0, 200)}` : ''}`,
+          code, response.status, retryAfterMs,
+        )
+        if (rotate && attempts < maxAttempts) {
+          this.deps.logger?.info(`llm-key-rotation: ${options.provider} ${code} numa conta, tentando a próxima`)
+          continue
+        }
+        throw lastError
+      }
+      // Sucesso: streaming íntegro. Erro no meio do stream sobe (já houve
+      // saída; trocar de chave duplicaria). Usage alimenta o medidor.
+      let tokens = 0
+      try {
+        for await (const chunk of parseSseStream(response.body                             , options.signal)) {
+          if (chunk.type === 'usage') tokens = chunk.usage.totalTokens ?? chunk.usage.inputTokens + chunk.usage.outputTokens
+          yield chunk
+        }
+      } catch (error) {
+        if (error instanceof AdapterError && error.code === 'ABORTED') throw error
+        this.deps.rotation.recordFailure(options.provider, ref, 'PROVIDER_ERROR')
+        throw error
+      }
+      this.deps.rotation.recordSuccess(options.provider, ref, tokens)
+      return
+    }
+    throw lastError ?? new AdapterError(`sem chave disponível para "${options.provider}"`, 'RATE_LIMIT')
+  }
+}

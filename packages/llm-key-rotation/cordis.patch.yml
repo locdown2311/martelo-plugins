@@ -1,0 +1,13 @@
+- insert:
+    - id: martelo-llm-key-rotation
+      name: '@martelo/dsh-llm-key-rotation'
+      config:
+        routes:
+          nim:
+            keys:
+              - { ref: NVIDIA_API_KEY_1, rpm: 40 }
+              - { ref: NVIDIA_API_KEY_2, rpm: 40 }
+            adapter:
+              nim: true
+              models:
+                - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }

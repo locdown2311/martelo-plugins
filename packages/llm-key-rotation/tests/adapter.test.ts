@@ -191,3 +191,23 @@ test('mensagens: system, tool result e tool calls do assistente', () => {
     { role: 'tool', tool_call_id: 'c1', content: 'resultado' },
   ])
 })
+
+test('contrato LlmAdapter: runtime chama providerRetryPolicy no registro e prepareCall no disparo', async () => {
+  const adapter = new RotatingOpenAiAdapter({
+    rotation: new KeyRotation({ routes: { nim: { keys: [{ ref: 'K1' }] } } }),
+    routes: { nim: { baseURL: 'https://example.invalid/v1', models: [{ id: 'm1', contextWindow: 1000 }] } },
+    resolveCredential: async () => 'segredo',
+  })
+  // prepareRoutes do dsh (llm/src/index.ts) chama isto ao registrar a rota.
+  assert.equal(adapter.providerRetryPolicy('nim'), undefined)
+  assert.equal(adapter.imageRequestPricing('nim', 'm1'), undefined)
+  assert.deepEqual(
+    adapter.imageRequestTarget('nim', 'm1', { width: 10, height: 20, bytes: 30 }),
+    { width: 10, height: 20, maxImageBytes: 30, imageTargetBytes: 30 },
+  )
+  // llm.prepareCall/stream despacham por adapter.prepareCall, não pelo stream direto.
+  const prepared = await adapter.prepareCall('nim', 'm1')
+  assert.equal(prepared.model.provider, 'nim')
+  assert.equal(prepared.model.id, 'm1')
+  assert.equal(typeof prepared.stream, 'function')
+})

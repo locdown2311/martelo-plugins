@@ -30,7 +30,24 @@ interface ToolDefinition {
   name: string
   description: string
   parameters: Record<string, unknown>
-  execute(args: Record<string, unknown>): Promise<unknown>
+  /** Obrigatório no dsh: sem output, tools.register lança TypeError. */
+  output: {
+    schema: Record<string, unknown>
+    render(args: unknown, value: Record<string, unknown>): { type: 'text'; text: string }[]
+  }
+  execute(args: Record<string, unknown>): Promise<Record<string, unknown>>
+}
+
+const jsonOutput: ToolDefinition['output'] = {
+  schema: { type: 'object' },
+  render: (_args, value) => [{
+    type: 'text',
+    text: JSON.stringify(
+      typeof value.pngBase64 === 'string'
+        ? { ...value, pngBase64: `[PNG base64, ${value.pngBase64.length} caracteres]` }
+        : value,
+    ),
+  }],
 }
 
 interface PluginContext {
@@ -47,7 +64,7 @@ const sessionParam = {
 
 export function tools(browser: InternalBrowser): ToolDefinition[] {
   const key = (args: Record<string, unknown>) => String(args['session'] ?? 'default')
-  return [
+  const defs: Omit<ToolDefinition, 'output'>[] = [
     {
       name: 'browser_navigate',
       description: 'Abre uma URL http(s) na aba do navegador interno da sessão.',
@@ -104,6 +121,7 @@ export function tools(browser: InternalBrowser): ToolDefinition[] {
       },
     },
   ]
+  return defs.map((def) => ({ ...def, output: jsonOutput }))
 }
 
 /** Registra o provedor na costura `ctx.browserUse` e as ferramentas `browser_*`. */
@@ -121,7 +139,9 @@ export function apply(ctx: PluginContext, config: Config = {}): InternalBrowser 
       ctx.logger?.info?.(`browser-interno: painel em http://127.0.0.1:${handle.port} (token no ctx.marteloBrowserPanel)`)
     }).catch((error) => ctx.logger?.info?.(`browser-interno: painel não subiu: ${(error as Error).message}`))
   }
-  ctx.effect(async () => {
+  // effect(fn): fn é o setup e o retorno é o dispose. Passar o cleanup
+  // direto executaria o fechamento na montagem.
+  ctx.effect(() => async () => {
     await panel?.close()
     await browser.close()
     await release()

@@ -293,6 +293,42 @@ export class RotatingOpenAiAdapter {
     return { id: provider, name: this.deps.routes[provider]?.displayName ?? provider }
   }
 
+  /** O runtime chama no registro da rota (prepareRoutes); undefined = política padrão. */
+  providerRetryPolicy(_provider: string): undefined {
+    return undefined
+  }
+
+  /** Sem precificação de imagem: o medidor usa a estimativa neutra dele. */
+  imageRequestPricing(_provider: string, _model: string): undefined {
+    return undefined
+  }
+
+  /** Sem projeção própria: a imagem vai nas dimensões/bytes originais. */
+  imageRequestTarget(
+    _provider: string,
+    _model: string,
+    image: { width: number; height: number; bytes: number },
+  ): { width: number; height: number; maxImageBytes: number; imageTargetBytes: number } {
+    return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
+  }
+
+  /**
+   * O runtime despacha por aqui (llm.prepareCall/stream), não direto no
+   * stream: sem este método o primeiro disparo quebra. Equivale ao da
+   * classe base LlmAdapter, que este adaptador estrutural não herda.
+   */
+  async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<{ model: Record<string, unknown>; stream: (options: GenerateOptionsLike) => AsyncIterable<StreamChunkLike> }> {
+    signal?.throwIfAborted()
+    return {
+      model: await this.resolveModel(provider, model),
+      stream: (options) => this.stream(options),
+    }
+  }
+
   async listModels(provider: string): Promise<{ provider: string; id: string; name: string; inputModalities: string[] }[]> {
     return (this.deps.routes[provider]?.models ?? []).map((m) => ({
       provider, id: m.id, name: m.name ?? m.id, inputModalities: ['text'],
@@ -334,6 +370,9 @@ export class RotatingOpenAiAdapter {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
+            'user-agent': process.env.DSH_USER_AGENT_SUFFIX
+              ? `deepseek-harness (+https://github.com/deepseek-ai/deepseek-harness) ${process.env.DSH_USER_AGENT_SUFFIX}`
+              : 'deepseek-harness (+https://github.com/deepseek-ai/deepseek-harness)',
             authorization: `Bearer ${secret}`,
             ...(route.headers ?? {}),
           },

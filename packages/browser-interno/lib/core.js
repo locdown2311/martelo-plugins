@@ -1,0 +1,474 @@
+/**
+ * Núcleo do navegador interno, portado do llama-studio (`src/browser.rs`):
+ * Chromium/Edge próprio, perfil separado e persistente, controlado pelo
+ * protocolo de depuração (CDP) via WebSocket. Sem dependência externa:
+ * usa o WebSocket global do Node >= 22.
+ *
+ * O agente inspeciona/opera a página e o painel ao vivo (screencast +
+ * "assumir o mouse" via CDP Input) mostra/despacha em tempo real — ver
+ * panel.ts e src/client/.
+ */
+
+import { spawn } from 'node:child_process'
+                                                      
+import { existsSync, mkdirSync } from 'node:fs'
+import { homedir, platform } from 'node:os'
+import { join } from 'node:path'
+
+                                
+                                                                                   
+                         
+                                                               
+                      
+                                             
+                    
+                                                                  
+               
+                                       
+                    
+ 
+
+export function validateConfig(config                = {})                                                                                          {
+  if (config.executablePath !== undefined && !/\S/u.test(config.executablePath)) {
+    throw new Error('browser-interno: executablePath vazio')
+  }
+  if (config.port !== undefined && (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535)) {
+    throw new Error('browser-interno: port inválida')
+  }
+  return {
+    executablePath: config.executablePath,
+    userDataDir: config.userDataDir ?? join(homedir(), '.martelo', 'browser-interno'),
+    headless: config.headless ?? false,
+    port: config.port ?? 0,
+    timeoutMs: config.timeoutMs ?? 30_000,
+  }
+}
+
+/** Candidatos padrão de Chromium/Edge/Chrome por sistema. */
+export function executableCandidates(os         = platform())           {
+  if (os === 'win32') {
+    const roots = [process.env['ProgramFiles'], process.env['ProgramFiles(x86)'], process.env['LOCALAPPDATA']]
+      .filter((r)              => Boolean(r))
+    return roots.flatMap((r) => [
+      join(r, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(r, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(r, 'Chromium', 'Application', 'chrome.exe'),
+    ])
+  }
+  if (os === 'darwin') {
+    return [
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ]
+  }
+  return ['/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
+}
+
+export function findExecutable(config                = {}, exists                         = existsSync)         {
+  if (config.executablePath) return config.executablePath
+  const found = executableCandidates().find(exists)
+  if (!found) throw new Error('browser-interno: nenhum Chromium/Edge/Chrome encontrado; configure executablePath')
+  return found
+}
+
+/** Transporte CDP mínimo (injetável nos testes). */
+                               
+                             
+                                                      
+               
+ 
+
+export class CdpClient {
+          nextId = 1
+                   pending = new Map                                                                       ()
+                   listeners = new Map                                                            ()
+
+                   transport              
+                   timeoutMs        
+
+  constructor(transport              , timeoutMs = 30_000) {
+    this.transport = transport
+    this.timeoutMs = timeoutMs
+    transport.onMessage((raw) => this.dispatch(raw))
+  }
+
+          dispatch(raw        )       {
+    let msg                                                                                                                        
+    try { msg = JSON.parse(raw) } catch { return }
+    if (msg.id !== undefined) {
+      const entry = this.pending.get(msg.id)
+      if (!entry) return
+      this.pending.delete(msg.id)
+      if (msg.error) entry.reject(new Error(msg.error.message ?? 'erro CDP'))
+      else entry.resolve(msg.result)
+      return
+    }
+    if (msg.method) {
+      for (const listener of this.listeners.get(msg.method) ?? []) listener(msg.params, msg.sessionId)
+    }
+  }
+
+  call             (method        , params                          = {}, sessionId         )             {
+    const id = this.nextId++
+    return new Promise   ((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`browser-interno: timeout em ${method}`))
+      }, this.timeoutMs)
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v     ) },
+        reject: (e) => { clearTimeout(timer); reject(e) },
+      })
+      this.transport.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
+    })
+  }
+
+  on(method        , listener                                               )             {
+    const set = this.listeners.get(method) ?? new Set()
+    set.add(listener)
+    this.listeners.set(method, set)
+    return () => set.delete(listener)
+  }
+
+  close()       {
+    for (const entry of this.pending.values()) entry.reject(new Error('browser-interno: conexão fechada'))
+    this.pending.clear()
+    this.transport.close()
+  }
+}
+
+                               
+             
+               
+              
+                                         
+ 
+
+const SNAPSHOT_EXPRESSION = `(() => ({
+  url: location.href,
+  title: document.title,
+  text: (document.body?.innerText ?? '').slice(0, 20000),
+  links: [...document.querySelectorAll('a[href]')].slice(0, 200).map(a => ({ text: (a.textContent ?? '').trim().slice(0, 120), href: a.href })),
+}))()`
+
+/** Uma aba/sessão do navegador interno. */
+export class BrowserPage {
+                   cdp           
+           targetId        
+                   sessionId        
+
+  constructor(cdp           , targetId        , sessionId        ) {
+    this.cdp = cdp
+    this.targetId = targetId
+    this.sessionId = sessionId
+  }
+
+          call   (method        , params                          = {})             {
+    return this.cdp.call   (method, params, this.sessionId)
+  }
+
+  async navigate(url        )                {
+    if (!/^https?:\/\//u.test(url)) throw new Error('browser-interno: só URLs http(s)')
+    await this.call('Page.enable')
+    await this.call('Page.navigate', { url })
+  }
+
+  async snapshot()                        {
+    const result = await this.call                                       ('Runtime.evaluate', {
+      expression: SNAPSHOT_EXPRESSION, returnByValue: true,
+    })
+    const value = result.result?.value
+    if (!value) throw new Error('browser-interno: página sem snapshot (ainda carregando?)')
+    return value
+  }
+
+  /** Clica no primeiro elemento que casa com o seletor CSS ou texto visível. */
+  async click(selectorOrText        )                   {
+    const expression = `(() => {
+      const q = ${JSON.stringify(selectorOrText)};
+      let el = null;
+      try { el = document.querySelector(q); } catch {}
+      if (!el) el = [...document.querySelectorAll('a,button,[role=button],input[type=submit]')]
+        .find(e => (e.textContent ?? e.value ?? '').trim().toLowerCase().includes(q.toLowerCase()));
+      if (!el) return false;
+      el.scrollIntoView({ block: 'center' });
+      el.click();
+      return true;
+    })()`
+    const result = await this.call                                  ('Runtime.evaluate', {
+      expression, returnByValue: true,
+    })
+    return result.result?.value === true
+  }
+
+  /** Digita num campo (seletor CSS) disparando input/change. */
+  async type(selector        , text        )                   {
+    const expression = `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      el.focus();
+      el.value = ${JSON.stringify(text)};
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`
+    const result = await this.call                                  ('Runtime.evaluate', {
+      expression, returnByValue: true,
+    })
+    return result.result?.value === true
+  }
+
+  /** Estado atual da aba para o painel (URL/título/viewport). */
+  async state()                                                                                       {
+    const result = await this.call                                                                                                      (
+      'Runtime.evaluate',
+      { expression: '({ url: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight } })', returnByValue: true },
+    )
+    return result.result?.value ?? { url: 'about:blank', title: '', viewport: { width: 1280, height: 800 } }
+  }
+
+  /**
+   * Screencast ao vivo (CDP Page.startScreencast): cada frame JPEG base64 é
+   * entregue ao ouvinte e confirmado com Page.screencastFrameAck, sem o que
+   * o Chromium para de mandar frames. Retorna a função de parar.
+   */
+  async startScreencast(
+    onFrame                                  ,
+    options                    = {},
+  )                               {
+    await this.call('Page.enable')
+    const off = this.cdp.on('Page.screencastFrame', (params, sessionId) => {
+      if (sessionId !== this.sessionId) return
+      const frame = parseScreencastFrame(params)
+      if (!frame) return
+      onFrame(frame)
+      void this.call('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => undefined)
+    })
+    await this.call('Page.startScreencast', {
+      format: 'jpeg',
+      quality: options.quality ?? 70,
+      maxWidth: options.maxWidth ?? 1600,
+      maxHeight: options.maxHeight ?? 1200,
+      everyNthFrame: options.everyNthFrame ?? 1,
+    })
+    return async () => {
+      off()
+      await this.call('Page.stopScreencast').catch(() => undefined)
+    }
+  }
+
+  /** "Assumir o mouse": clique do usuário despachado via CDP Input. */
+  async dispatchMouse(input            )                {
+    for (const params of mouseToCdp(input)) await this.call('Input.dispatchMouseEvent', params)
+  }
+
+  /** Tecla/texto do usuário via CDP Input (digitar, Enter, atalhos). */
+  async dispatchKey(input          )                {
+    for (const params of keyToCdp(input)) await this.call('Input.dispatchKeyEvent', params)
+  }
+
+  /** Rola a página (roda do mouse do painel). */
+  async dispatchWheel(x        , y        , deltaX        , deltaY        )                {
+    await this.call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY })
+  }
+
+  /** Screenshot PNG em base64. */
+  async screenshot()                  {
+    const result = await this.call                   ('Page.captureScreenshot', { format: 'png' })
+    if (!result.data) throw new Error('browser-interno: screenshot vazio')
+    return result.data
+  }
+}
+
+/** Navegador interno: processo Chromium + perfil persistente + abas por chave. */
+export class InternalBrowser {
+          process                          
+          cdp                       
+                   pages = new Map                     ()
+                   config                                   
+
+  constructor(config                = {}) {
+    this.config = validateConfig(config)
+  }
+
+  get running()          { return this.cdp !== undefined }
+
+  async start()                {
+    if (this.cdp) return
+    const executable = findExecutable(this.config)
+    mkdirSync(this.config.userDataDir, { recursive: true })
+    const args = [
+      `--remote-debugging-port=${this.config.port}`,
+      `--user-data-dir=${this.config.userDataDir}`,
+      '--no-first-run', '--no-default-browser-check',
+      ...(this.config.headless ? ['--headless=new'] : []),
+      'about:blank',
+    ]
+    this.process = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const wsUrl = await this.waitForDevToolsUrl()
+    const socket = new WebSocket(wsUrl)
+    await new Promise      ((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true })
+      socket.addEventListener('error', () => reject(new Error('browser-interno: falha ao conectar no CDP')), { once: true })
+    })
+    this.cdp = new CdpClient({
+      send: (m) => socket.send(m),
+      onMessage: (listener) => socket.addEventListener('message', (e) => listener(String(e.data))),
+      close: () => socket.close(),
+    }, this.config.timeoutMs)
+  }
+
+          waitForDevToolsUrl()                  {
+    const proc = this.process                
+    return new Promise((resolve, reject) => {
+      let buffer = ''
+      const timer = setTimeout(() => reject(new Error('browser-interno: navegador não abriu a porta de depuração')), this.config.timeoutMs)
+      const onData = (chunk        ) => {
+        buffer += chunk.toString()
+        const match = buffer.match(/DevTools listening on (ws:\/\/\S+)/u)
+        if (match) { clearTimeout(timer); resolve(match[1]) }
+      }
+      proc.stderr?.on('data', onData)
+      proc.stdout?.on('data', onData)
+      proc.once('exit', (code) => { clearTimeout(timer); reject(new Error(`browser-interno: navegador saiu (código ${code})`)) })
+    })
+  }
+
+  /** Aba da sessão (cria na primeira vez; cada conversa tem a sua, como no Studio). */
+  async page(sessionKey = 'default')                       {
+    await this.start()
+    const existing = this.pages.get(sessionKey)
+    if (existing) return existing
+    const cdp = this.cdp             
+    const { targetId } = await cdp.call                      ('Target.createTarget', { url: 'about:blank' })
+    const { sessionId } = await cdp.call                       ('Target.attachToTarget', { targetId, flatten: true })
+    const page = new BrowserPage(cdp, targetId, sessionId)
+    this.pages.set(sessionKey, page)
+    return page
+  }
+
+  async closePage(sessionKey = 'default')                {
+    const page = this.pages.get(sessionKey)
+    if (!page || !this.cdp) return
+    this.pages.delete(sessionKey)
+    await this.cdp.call('Target.closeTarget', { targetId: page.targetId }).catch(() => undefined)
+  }
+
+  async close()                {
+    this.pages.clear()
+    this.cdp?.close()
+    this.cdp = undefined
+    this.process?.kill()
+    this.process = undefined
+  }
+}
+
+                                    
+                  
+                   
+                    
+                        
+ 
+
+                                  
+                                                                            
+              
+                   
+             
+                     
+                           
+                       
+                        
+                         
+                         
+                      
+   
+ 
+
+/** Valida/normaliza um evento Page.screencastFrame do CDP. */
+export function parseScreencastFrame(params         )                              {
+  const p = params                                                                               
+  if (typeof p?.data !== 'string' || typeof p.sessionId !== 'number') return undefined
+  const m = p.metadata ?? {}
+  const num = (v         , fallback        ) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+  return {
+    data: p.data,
+    sessionId: p.sessionId,
+    metadata: {
+      offsetTop: num(m['offsetTop'], 0),
+      pageScaleFactor: num(m['pageScaleFactor'], 1),
+      deviceWidth: num(m['deviceWidth'], 0),
+      deviceHeight: num(m['deviceHeight'], 0),
+      scrollOffsetX: num(m['scrollOffsetX'], 0),
+      scrollOffsetY: num(m['scrollOffsetY'], 0),
+      ...(typeof m['timestamp'] === 'number' ? { timestamp: m['timestamp'] } : {}),
+    },
+  }
+}
+
+                             
+                                                                            
+           
+           
+                                      
+                     
+                    
+ 
+
+/** Clique do painel → sequência CDP Input (mover, apertar, soltar). */
+export function mouseToCdp(input            )                            {
+  const button = input.button ?? 'left'
+  const base = { x: input.x, y: input.y, modifiers: input.modifiers ?? 0 }
+  return [
+    { type: 'mouseMoved', ...base },
+    { type: 'mousePressed', ...base, button, clickCount: input.clickCount ?? 1 },
+    { type: 'mouseReleased', ...base, button, clickCount: input.clickCount ?? 1 },
+  ]
+}
+
+/**
+ * Converte clique no <img> do painel (que pode estar reduzido/letterboxed)
+ * para coordenadas da página, usando o tamanho do dispositivo do frame.
+ */
+export function panelPointToPage(
+  point                                      ,
+  rendered                                   ,
+  device                                   ,
+)                           {
+  const scale = Math.min(rendered.width / device.width, rendered.height / device.height)
+  const drawnWidth = device.width * scale
+  const drawnHeight = device.height * scale
+  const padX = (rendered.width - drawnWidth) / 2
+  const padY = (rendered.height - drawnHeight) / 2
+  return {
+    x: Math.round(Math.min(Math.max((point.offsetX - padX) / scale, 0), device.width)),
+    y: Math.round(Math.min(Math.max((point.offsetY - padY) / scale, 0), device.height)),
+  }
+}
+
+                           
+             
+               
+               
+                    
+ 
+
+/** Tecla do painel → CDP Input (keyDown/keyUp; texto imprimível vai junto). */
+export function keyToCdp(input          )                            {
+  const base = {
+    key: input.key,
+    ...(input.code ? { code: input.code } : {}),
+    modifiers: input.modifiers ?? 0,
+    ...(input.text ? { text: input.text, unmodifiedText: input.text } : {}),
+  }
+  return [
+    { type: input.text ? 'keyDown' : 'rawKeyDown', ...base },
+    { type: 'keyUp', ...base },
+  ]
+}
+
+/** Modificadores do CDP a partir das flags de um evento do painel. */
+export function modifiersOf(flags                                                                    )         {
+  return (flags.alt ? 1 : 0) | (flags.ctrl ? 2 : 0) | (flags.meta ? 4 : 0) | (flags.shift ? 8 : 0)
+}

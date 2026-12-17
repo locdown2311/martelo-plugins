@@ -12,36 +12,36 @@ fork continua sincronizável com o upstream, que está em developer preview.
 
 ## Instalar no dsh
 
-Cada plugin é um pacote independente (monorepo npm workspaces, TypeScript sem
-dependência de runtime; Node >= 22). Na composição Cordis do seu perfil,
-monte o plugin pelo nome do pacote:
+No gerenciador de plugins do dsh, instale pela URL do repositório:
 
-```yaml
-- name: '@martelo/dsh-llm-key-rotation'
-  config:
-    routes:
-      nim:
-        keys:
-          - { ref: NVIDIA_API_KEY_1, rpm: 40 }
-          - { ref: NVIDIA_API_KEY_2, rpm: 40 }
-        adapter:
-          nim: true
-          models:
-            - { id: meta/llama-3.3-70b-instruct, contextWindow: 131072 }
-
-- name: '@martelo/dsh-browser-interno'
-  config:
-    headless: false
-    panelPort: 4317
+```
+https://github.com/locdown2311/martelo-plugins
 ```
 
-Segredo nunca vai em arquivo: a rotação só conhece **referências** de
+A raiz é um bundle (`dsh.bundle` no `package.json` + `cordis.patch.yml`)
+que monta os dois plugins de uma vez, já com configuração padrão. Cada
+pacote em `packages/*` também é bundle próprio, instalável separado pelo
+subdiretório (`.../martelo-plugins#path:packages/llm-key-rotation`).
+
+Depois de instalar, configure:
+
+1. **Chaves NIM**: cadastre as credenciais `NVIDIA_API_KEY_1` e
+   `NVIDIA_API_KEY_2` (uma por conta) no cofre/ambiente do dsh — o bundle
+   só conhece as **referências**, nunca o valor. Para mais contas, edite
+   as `keys` da rota `nim` no patch do perfil (teto padrão 40/min por
+   chave) e os `models` que você usa.
+2. **Painel do navegador**: sobe em `127.0.0.1:4317` com token local
+   `martelo-local` (só localhost; troque `panelToken` no patch se quiser).
+   A aba **Navegador** aparece na conversa.
+
+Segredo nunca vai em arquivo: a rotação só conhece referências de
 credencial (`apiKeyEnv`/seam de credenciais do dsh), nunca o valor da chave.
 
 ## Desenvolvimento
 
 ```sh
-npm test   # testes unitários dos dois plugins, sem rede
+npm test   # testes dos plugins + inspeção de bundle, sem rede
+npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 ```
 
 ## Estado honesto

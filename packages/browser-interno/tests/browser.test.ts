@@ -69,3 +69,32 @@ test('ferramentas recusam URL não-http sem subir o navegador', async () => {
   assert.ok(navigate)
   assert.deepEqual((navigate.parameters as { required: string[] }).required, ['url'])
 })
+
+test('contrato tools.register: toda ferramenta declara output {schema, render}', () => {
+  const browser = new InternalBrowser({ panel: false } as never)
+  for (const tool of tools(browser)) {
+    assert.equal(typeof tool.output?.render, 'function', `${tool.name} sem output.render`)
+    assert.equal(tool.output.schema.type, 'object', `${tool.name} sem output.schema`)
+    const rendered = tool.output.render({}, { ok: true })
+    assert.equal(rendered[0].type, 'text')
+  }
+})
+
+test('apply: dispose só no teardown, não na montagem (effect setup x cleanup)', async () => {
+  let released = false
+  let dispose: (() => Promise<void>) | undefined
+  const registered: string[] = []
+  const ctx = {
+    browserUse: {
+      register: () => async () => { released = true },
+    },
+    tools: { register: (tool: { name: string }) => { registered.push(tool.name) } },
+    effect: (fn: () => unknown) => { dispose = fn() as () => Promise<void> },
+    logger: { info: () => undefined },
+  }
+  apply(ctx as never, { panel: false })
+  assert.equal(registered.length, 6)
+  assert.equal(released, false, 'release rodou na montagem')
+  await dispose?.()
+  assert.equal(released, true)
+})

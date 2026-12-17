@@ -1,16 +1,21 @@
 {
-  "description": "Rota\u00e7\u00e3o de chaves de API por folga para o DeepSeek Harness, vinda do llama-studio.",
+  "description": "Rotação de chaves de API por folga para o DeepSeek Harness, vinda do llama-studio.",
   "exports": {
-    ".": "./src/index.ts",
-    "./core": "./src/core.ts",
-    "./adapter": "./src/adapter.ts"
+    ".": "./lib/index.js",
+    "./core": "./lib/core.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./src/*": "./src/*",
+    "./adapter": "./lib/adapter.js"
   },
   "files": [
+    "lib",
     "src",
+    "cordis.patch.yml",
     "README.md"
   ],
   "license": "MIT",
-  "main": "src/index.ts",
+  "main": "lib/index.js",
   "name": "@martelo/dsh-llm-key-rotation",
   "peerDependencies": {
     "@deepseek-ai/cordis": "*"
@@ -21,5 +26,12 @@
     }
   },
   "type": "module",
-  "version": "0.2.0"
+  "version": "0.3.0",
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml"
+      ]
+    }
+  }
 }

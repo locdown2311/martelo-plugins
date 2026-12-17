@@ -1,17 +1,22 @@
 {
   "description": "Navegador interno (Chromium via CDP, perfil persistente) para o DeepSeek Harness, vindo do llama-studio.",
   "exports": {
-    ".": "./src/index.ts",
-    "./core": "./src/core.ts",
-    "./client": "./src/client/index.ts",
-    "./panel": "./src/panel.ts"
+    ".": "./lib/index.js",
+    "./core": "./lib/core.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./src/*": "./src/*",
+    "./client": "./lib/client/index.js",
+    "./panel": "./lib/panel.js"
   },
   "files": [
+    "lib",
     "src",
+    "cordis.patch.yml",
     "README.md"
   ],
   "license": "MIT",
-  "main": "src/index.ts",
+  "main": "lib/index.js",
   "name": "@martelo/dsh-browser-interno",
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
@@ -26,5 +31,16 @@
     }
   },
   "type": "module",
-  "version": "0.2.0"
+  "version": "0.3.0",
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml"
+      ]
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
 }
