@@ -153,9 +153,14 @@ export function apply(ctx               , config         = {})                  
     // Caminho oficial: rota prefixo no webServer do dsh (mesma origem da GUI,
     // auth 'required' do próprio dsh) — sem porta fixa, sem token publicado,
     // sem CORS. Client chama /martelo-panel/* relativo.
-    const webServer = (ctx                                    ).get?.('webServer')   
-                                                                          
-    if (webServer?.register) {
+    // O registro vai dentro de ctx.inject(['webServer'], ...) — padrão do
+    // client-connection oficial — porque webServer NÃO está no nosso inject:
+    // ler ctx.get('webServer') uma vez na montagem é corrida (se a fibra do
+    // webServer ainda não ativou, volta undefined, caíamos no standalone e a
+    // rota /martelo-panel nunca existia: "canal desconectado" na aba).
+    // ctx.inject espera o serviço e re-executa se ele reiniciar.
+                                                                             
+    const mountRoute = (webServer           ) => {
       try {
         const handler = createPanelHandler(browser, { ...config, requireToken: false })
         releaseRoute = webServer.register({ kind: 'prefix', path: '/martelo-panel', auth: 'required', handler: handler.handler })
@@ -165,6 +170,12 @@ export function apply(ctx               , config         = {})                  
       } catch (error) {
         ctx.logger?.info?.(`browser-interno: rota do painel não registrada (${(error         ).message})`)
       }
+    }
+    const inject = (ctx                                                                                       ).inject
+    if (typeof inject === 'function') {
+      inject.call(ctx, ['webServer'], (webCtx) => mountRoute(webCtx.webServer))
+    } else if ((ctx                                    ).get?.('webServer')) {
+      mountRoute((ctx                                     ).get('webServer'))
     } else {
       // Sem webServer (headless): standalone efêmero com token gerado; a aba
       // mostra erro de conexão em vez de fingir — descoberta exige webServer.

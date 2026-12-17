@@ -54,9 +54,9 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
   const imgRef = useRef<HTMLImageElement>(null)
 
   useEffect(() => {
-    const source = new EventSource(
-      `${panelBase || '/martelo-panel'}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`,
-    )
+    const base = panelBase || '/martelo-panel'
+    const framesUrl = `${base}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`
+    const source = new EventSource(framesUrl)
     source.addEventListener('frame', (event) => {
       setFrame(JSON.parse((event as MessageEvent).data) as ScreencastFrame)
       setError(undefined)
@@ -65,8 +65,25 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
       const next = JSON.parse((event as MessageEvent).data) as PanelState
       setState(next)
       setAddress(next.url)
+      setError(undefined)
     })
-    source.onerror = () => setError('canal do painel desconectado (host do plugin rodando?)')
+    source.addEventListener('panel-error', (event) => {
+      const data = JSON.parse((event as MessageEvent).data) as { error?: string }
+      setError(`painel: ${data.error ?? 'erro no host do plugin'}`)
+    })
+    // EventSource não expõe status/corpo: sonda /panel/state para mostrar a
+    // causa real (404 rota ausente, 401/403 auth, 500 com mensagem) em vez
+    // de genérico que exige print para diagnosticar.
+    source.onerror = () => {
+      void fetch(`${base}/panel/state?session=${encodeURIComponent(session)}`, {
+        headers: { 'x-martelo-panel-token': panelToken },
+      }).then(async (response) => {
+        const body = await response.text().catch(() => '')
+        setError(response.ok
+          ? `canal SSE caiu mas ${base}/panel/state respondeu 200 — recarregue a aba`
+          : `canal do painel: GET ${base}/panel/state → HTTP ${response.status}${body ? ` — ${body.slice(0, 200)}` : ''}`)
+      }).catch((e) => setError(`canal do painel: GET ${base}/panel/state falhou (${(e as Error).message})`))
+    }
     return () => source.close()
   }, [panelBase, panelToken, session])
 

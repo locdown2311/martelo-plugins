@@ -306,7 +306,7 @@ export class InternalBrowser {
       'about:blank',
     ]
     this.process = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-    const wsUrl = await this.waitForDevToolsUrl()
+    const wsUrl = await this.waitForDevToolsUrl().catch((error) => { this.process = undefined; throw error })
     const socket = new WebSocket(wsUrl)
     await new Promise      ((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), { once: true })
@@ -331,6 +331,8 @@ export class InternalBrowser {
       }
       proc.stderr?.on('data', onData)
       proc.stdout?.on('data', onData)
+      // Sem listener de 'error', spawn ENOENT derruba o processo do host.
+      proc.once('error', (error) => { clearTimeout(timer); reject(new Error(`browser-interno: falha ao lançar o navegador (${error.message}); configure executablePath`)) })
       proc.once('exit', (code) => { clearTimeout(timer); reject(new Error(`browser-interno: navegador saiu (código ${code})`)) })
     })
   }

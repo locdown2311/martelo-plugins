@@ -11,7 +11,7 @@
     "test": "node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-use-seam/tests/*.test.ts packages/browser-interno/tests/*.test.ts tests/*.test.mjs"
   },
   "type": "module",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "workspaces": [
     "packages/*"
   ],

@@ -74,7 +74,13 @@ export function createPanelHandler(browser                 , config             
   const stops = new Set                     ()
   const handler = async (req                 , res                )                => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    if (url.pathname.startsWith('/martelo-panel/')) url.pathname = '/panel/' + url.pathname.slice('/martelo-panel/'.length)
+    // Client chama /martelo-panel/panel/state (base + /panel/*); standalone
+    // chama /panel/state. Normaliza os dois para /panel/* — a versão anterior
+    // gerava /panel/panel/state e toda rota caía em 404 "rota desconhecida".
+    if (url.pathname.startsWith('/martelo-panel/')) {
+      const rest = url.pathname.slice('/martelo-panel'.length)
+      url.pathname = rest.startsWith('/panel/') ? rest : '/panel' + rest
+    }
     if (req.method === 'OPTIONS') {
       const origin = corsOrigin(req)
       if (!origin) { res.writeHead(403); res.end(); return }
@@ -95,15 +101,25 @@ export function createPanelHandler(browser                 , config             
         return json(req, res, 200, { running: true, ...state })
       }
       if (req.method === 'GET' && url.pathname === '/panel/frames') {
-        const page = await browser.page(session)
         res.writeHead(200, {
           'content-type': 'text/event-stream',
           'cache-control': 'no-cache',
           connection: 'keep-alive',
           ...(corsOrigin(req) ? { 'access-control-allow-origin': corsOrigin(req) } : {}),
         })
+        res.flushHeaders?.()
         const send = (event        , value         ) => {
           if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
+        }
+        let page
+        try {
+          page = await browser.page(session)
+        } catch (error) {
+          // Falha ao lançar o Chromium vira evento nomeado, não SSE mudo:
+          // a aba mostra a causa real em vez de "desconectado" genérico.
+          send('panel-error', { error: (error         ).message })
+          res.end()
+          return
         }
         send('state', { running: true, ...(await page.state()) })
         const stop = await page.startScreencast(

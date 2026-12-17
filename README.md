@@ -46,6 +46,11 @@ npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 
 ## Estado honesto
 
+- v0.3.5 corrige o "canal do painel desconectado": a normalização de rota
+  gerava `/panel/panel/state` (404 em tudo) e o registro da rota lia
+  `ctx.get('webServer')` uma vez na montagem (corrida — agora
+  `ctx.inject(['webServer'], ...)`, padrão oficial). A aba mostra a causa
+  real (status/URL) e falha ao lançar o Chromium vira evento nomeado.
 - v0.3.4 corrige o registro do client e a auditoria completa: componente como 2º argumento do slots.register, dsh.client.inject declarado, painel na rota /martelo-panel do webServer (sem porta/token fixos, sem CORS *), duplicados degradando com aviso. v0.3.4 também corrige o carregamento do client do navegador: o client-modules
   do dsh serve `lib/client.js` e exige registro via
   `window.__ModuleLoader__.load({ id, factory })`; o nosso era ESM solto e
