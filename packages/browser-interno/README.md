@@ -1,5 +1,11 @@
 # @martelo/dsh-browser-interno
 
+## Abas retráteis da conversa
+
+Quando o painel do Martelo está habilitado, a faixa Chat, Trajetória e Navegador recolhe após três segundos fora de uso. Passe o mouse sobre a linha azul ou use Tab para revelar as abas. O alfinete à direita mantém a faixa aberta enquanto essa barra estiver montada. Clique de novo para liberar. O plugin mantém a faixa aberta durante a navegação por teclado ou quando o menu indica que está expandido.
+
+A personalização existe apenas enquanto o plugin está carregado. Ela requer os marcadores de interface do DSH Desktop 0.3.0-rc.3. Se eles não estiverem presentes, a barra original permanece visível.
+
 ## Encerramento da aba
 
 Cada conversa tem um prazo de inatividade independente. Em `config` do navegador, `idleTimeoutMs: 300000` equivale a cinco minutos. Use `0` para desativar a expiração. A contagem considera ações do painel e ferramentas do agente. Assistir à prévia ou interagir diretamente com uma janela externa não renova o prazo. Durante gravações, operações do agente e controle manual a aba fica protegida. Devolva o controle ao agente quando terminar.

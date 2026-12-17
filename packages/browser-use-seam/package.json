@@ -23,7 +23,7 @@
   "main": "lib/index.js",
   "name": "@martelo/dsh-browser-use-seam",
   "type": "module",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "engines": {
     "dsh": "^0.3.0-rc.3"
   }

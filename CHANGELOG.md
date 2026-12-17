@@ -1,5 +1,10 @@
 # Histórico de versões
 
+## [0.3.14](https://github.com/locdown2311/martelo-plugins/compare/v0.3.13...v0.3.14) — 17/12/2026
+
+- O plugin Navegador interno recolhe a barra de abas da conversa após três segundos sem uso. Passe o mouse sobre a marca azul ou use Tab para revelar Chat, Trajetória e Navegador.
+- Use o alfinete à direita para manter a barra aberta. Ao desativar o plugin, a barra volta ao formato original. A mudança não exige alterações no DSH.
+
 ## 0.3.13 — 17/12/2026
 
 - Navegador interno fecha abas após cinco minutos de inatividade e encerra o processo próprio após a última. O painel agora tem a ação **Encerrar aba**. Controle manual e gravações suspendem a expiração.
