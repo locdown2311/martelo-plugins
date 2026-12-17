@@ -18,7 +18,7 @@
 import { KeyRotation, ROTATABLE_CODES } from './core.ts'
 import type { RotationConfig, RouteConfig } from './core.ts'
 import { RotatingOpenAiAdapter, nimRoute } from './adapter.ts'
-import type { AdapterRouteConfig } from './adapter.ts'
+import type { AdapterRouteConfig, AttachmentStore } from './adapter.ts'
 
 export * from './core.ts'
 export * from './adapter.ts'
@@ -46,7 +46,8 @@ interface PluginContext {
   effect(fn: () => (() => void) | Promise<void>, label?: string): unknown
   llm?: { registerAdapter(providers: string[], adapter: unknown): () => void; registerConfigurableProviders?(entries: unknown[]): () => void }
   provide?(name: string, value: unknown): () => void
-  get?(name: string): { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
+  get?(name: 'attachments'): AttachmentStore | undefined
+  get?(name: 'credentials'): { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
   logger?: { warn(...args: unknown[]): void; info(...args: unknown[]): void }
   [key: string]: unknown
 }
@@ -105,6 +106,7 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
       rotation,
       routes,
       logger: ctx.logger,
+      resolveAttachments: () => ctx.get?.('attachments'),
       resolveCredential: async (ref) => {
         current.set(providers.find((p) => config.routes[p].keys.some((k) => k.ref === ref)) ?? '', ref)
         // credentials é opcional: ctx.get (não ctx.credentials, que sem

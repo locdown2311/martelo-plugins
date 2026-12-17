@@ -32,6 +32,40 @@ llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
   (`NVIDIA_API_KEY_1`), nunca o valor; referência fora do padrão de nome de
   variável é recusada na carga.
 
+## Visão, ferramentas e raciocínio
+
+O perfil por ID em [capabilities.ts](src/capabilities.ts) vale para a rota
+oficial NVIDIA. Ele usa as fichas públicas e as referências das APIs do
+NVIDIA Build. A janela de contexto continua sendo atualizada separadamente.
+Para modelos NIM sem perfil, o plugin mantém texto e ferramentas e deixa o
+raciocínio a cargo do servidor. As demais rotas preservam a configuração anterior.
+
+| Modelo | Imagem | Controle de raciocínio |
+|---|---|---|
+| [Qwen4 35B](https://build.nvidia.com/qwen/qwen4-35b-a3b/apireference.md) | Sim | Off ou On |
+| Inkling 2 Mini e Small | Sim | Off, minimal, low, medium, high, xhigh, max |
+| Nemotron Nano Omni | Sim | Off ou On |
+| Nemotron Super VL | Sim | Off, low, high |
+| Kimi K3.1 Pro e Step 5 Preview | Sim | Padrão do servidor |
+| GLM 5.3 Flash | Sim | Low, high, max |
+| MiniMax M3.1 Flash | Sim | Low, medium, high, xhigh, max no template |
+| Nemotron Ultra | Não | Off, medium, high |
+| Nemotron Bolt, Lightning e Laguna XS | Não | Off ou On |
+| Llama 3.3, Nemotron Decision e Riva Translate | Não | Padrão do servidor |
+
+Decision e Riva não recebem declarações de ferramentas. Para os modelos com
+On/Off o identificador interno de On continua sendo `medium` para preservar
+sessões antigas. O adaptador envia apenas `chat_template_kwargs.enable_thinking`.
+Para os que usam níveis nativos, Off equivale a `none` quando disponível.
+Se uma conversa antiga estiver com um nível incompatível, selecione um dos
+níveis disponíveis para o modelo.
+
+Ao anexar uma imagem a um modelo com visão, a versão de requisição produzida por
+`ctx.attachments.readImageRequest` é enviada à NVIDIA como uma parte `image_url`
+com os bytes incorporados. A rotação reutiliza o mesmo corpo em caso de 429.
+O plugin não lê arquivos a partir de caminhos no texto. Imagens que o Harness
+marcou como omitidas continuam omitidas. O suporte é para imagem estática.
+
 ## Janela de contexto NVIDIA
 
 Na rota oficial da NVIDIA, omita `contextWindow` para usar o campo

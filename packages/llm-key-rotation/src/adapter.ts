@@ -13,6 +13,7 @@
  * (`POST {baseURL}/chat/completions`, SSE `data:`), com tool calls e usage.
  */
 
+import { capabilities, describe, reasoningParams } from './capabilities.ts'
 import { KeyRotation } from './core.ts'
 
 export interface AdapterModelConfig {
@@ -42,7 +43,7 @@ export interface GenerateOptionsLike {
   model: string
   messages: readonly MessageLike[]
   system?: string
-  tools?: readonly { name: string; description: string; parameters: Record<string, unknown> }[]
+  tools?: readonly { deferLoading?: boolean; name: string; description: string; parameters: Record<string, unknown> }[]
   temperature?: number
   maxTokens?: number
   stop?: string[]
@@ -58,7 +59,23 @@ export interface MessageLike {
   isError?: boolean
 }
 
+export interface ImageRef {
+  attachmentId: string
+  mediaType: string
+  bytes: number
+  width: number
+  height: number
+  name?: string
+}
+
+export interface AttachmentStore {
+  readImageRequest(ref: ImageRef, target: { width: number; height: number; maxImageBytes: number; imageTargetBytes: number },
+    signal?: AbortSignal): Promise<{ data: Uint8Array; mediaType: string }>
+}
+
 export interface BlockLike {
+  attachment?: ImageRef
+  offloaded?: boolean
   type: string
   text?: string
   id?: string
@@ -127,10 +144,37 @@ function textOf(blocks: readonly BlockLike[]): string {
 }
 
 /** Mensagens do dsh → Chat Completions (system/developer/user/assistant/tool). */
-export function toWireMessages(options: GenerateOptionsLike): Record<string, unknown>[] {
+export function toWireMessages(options: GenerateOptionsLike, images: ReadonlyMap<BlockLike, string> = new Map()): Record<string, unknown>[] {
   const wire: Record<string, unknown>[] = []
   if (options.system) wire.push({ role: 'system', content: options.system })
+  const pending: Record<string, unknown>[] = []
+  const flush = () => {
+    if (pending.length) wire.push({ role: 'user', content: pending.splice(0) })
+  }
   for (const message of options.messages) {
+    if (message.role !== 'tool') flush()
+    if (message.content.some(b => b.type === 'image')) {
+      const parts: Record<string, unknown>[] = []
+      for (const block of message.content) {
+        if (block.type === 'text' && block.text) parts.push({ type: 'text', text: block.text })
+        if (block.type !== 'image') continue
+        if (block.offloaded) {
+          parts.push({ type: 'text', text: '[Imagem omitida pelo Harness por limite da requisição]' })
+          continue
+        }
+        const url = images.get(block)
+        if (!url) throw new AdapterError('Imagem sem anexo resolvido', 'INVALID_REQUEST')
+        parts.push({ type: 'image_url', image_url: { url } })
+      }
+      if (message.role === 'user') {
+        wire.push({ role: 'user', content: parts })
+        continue
+      }
+      if (message.role !== 'tool') throw new AdapterError('Imagem em papel não suportado', 'INVALID_REQUEST')
+      // A API aceita imagens no papel user. Agrupar depois de todos os resultados
+      // mantém contíguos os pares tool_calls/tool, mesmo em chamadas paralelas.
+      pending.push({ type: 'text', text: 'Imagens da ferramenta ' + (message.toolCallId ?? '') }, ...parts.filter(p => p.type === 'image_url'))
+    }
     if (message.role === 'tool') {
       wire.push({ role: 'tool', tool_call_id: message.toolCallId ?? '', content: textOf(message.content) })
       continue
@@ -152,6 +196,7 @@ export function toWireMessages(options: GenerateOptionsLike): Record<string, unk
     const text = textOf(message.content)
     if (text) wire.push({ role, content: text })
   }
+  flush()
   return wire
 }
 
@@ -159,24 +204,26 @@ export const REASONING_EFFORTS = [
   { id: 'off', name: 'Off' }, { id: 'low', name: 'Low' },
   { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' },
 ] as const
-function reasoningWire(effort: string): Record<string, unknown> {
-  if (effort === 'off') return { chat_template_kwargs: { enable_thinking: false } }
-  return { reasoning_effort: effort, chat_template_kwargs: { enable_thinking: true } }
+function profile(route: AdapterRouteConfig | undefined, model: string) {
+  return capabilities(route?.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL, model)
 }
-export function toWireBody(options: GenerateOptionsLike, route: AdapterRouteConfig): Record<string, unknown> {
+
+export function toWireBody(options: GenerateOptionsLike, route: AdapterRouteConfig, images?: ReadonlyMap<BlockLike, string>): Record<string, unknown> {
+  const cap = profile(route, options.model)
+  const tools = cap.tools ? options.tools?.filter(t => !t.deferLoading) : undefined
   const model = route.models.find((m) => m.id === options.model)
   return {
     model: options.model,
-    messages: toWireMessages(options),
+    messages: toWireMessages(options, images),
     stream: true,
     stream_options: { include_usage: true },
-    ...(options.tools?.length
-      ? { tools: options.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
+    ...(tools?.length
+      ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
       : {}),
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
     ...((options.maxTokens ?? model?.maxTokens) !== undefined ? { max_tokens: options.maxTokens ?? model?.maxTokens } : {}),
     ...(options.stop?.length ? { stop: options.stop } : {}),
-    ...(options.reasoningEffort ? reasoningWire(options.reasoningEffort) : {}),
+    ...reasoningParams(cap, options.reasoningEffort),
   }
 }
 
@@ -239,10 +286,14 @@ export async function* parseSseStream(
       let parsed: {
         choices?: { delta?: WireDelta; finish_reason?: string | null }[]
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } }
-        error?: { message?: string }
+        error?: { message?: string; code?: number; type?: string }
       }
       try { parsed = JSON.parse(data) } catch { continue }
-      if (parsed.error?.message) throw new AdapterError(parsed.error.message, 'PROVIDER_ERROR')
+      if (parsed.error?.message) {
+        // A NVIDIA também pode sinalizar erro de parâmetros dentro de um SSE HTTP 200.
+        const invalid = parsed.error.code === 400 || parsed.error.type === 'invalid_request_error'
+        throw new AdapterError(parsed.error.message, invalid ? 'INVALID_REQUEST' : 'PROVIDER_ERROR', invalid ? 400 : undefined)
+      }
       if (parsed.usage) {
         usage = {
           type: 'usage',
@@ -300,6 +351,7 @@ export async function* parseSseStream(
 export interface AdapterDeps {
   rotation: KeyRotation
   routes: Record<string, AdapterRouteConfig>
+  resolveAttachments?: () => AttachmentStore | undefined
   resolveCredential: CredentialResolver
   fetchImpl?: typeof fetch
   logger?: { info(...args: unknown[]): void; warn(...args: unknown[]): void }
@@ -434,9 +486,11 @@ export class RotatingOpenAiAdapter {
   }
 
   async listModels(provider: string): Promise<{ provider: string; id: string; name: string; inputModalities: string[] }[]> {
-    return (this.deps.routes[provider]?.models ?? []).map((m) => ({
-      provider, id: m.id, name: m.name ?? m.id, inputModalities: ['text'],
-    }))
+    const route = this.deps.routes[provider]
+    return (route?.models ?? []).map(m => {
+      const { inputModalities, description } = describe(profile(route, m.id))
+      return { provider, id: m.id, name: m.name ?? m.id, inputModalities, ...(description ? { description } : {}) }
+    })
   }
 
   async resolveModel(provider: string, model: string): Promise<Record<string, unknown>> {
@@ -444,18 +498,49 @@ export class RotatingOpenAiAdapter {
     const found = route?.models.find((m) => m.id === model)
     const contextWindow = found ? await this.contextWindow(route, found) : undefined
     return {
-      provider, id: model, name: found?.name ?? model, inputModalities: ['text'],
+      provider, id: model, name: found?.name ?? model, ...describe(profile(route, model)),
       ...(contextWindow ? { context: { contextWindow } } : {}),
       ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
-      reasoning: { efforts: REASONING_EFFORTS.map((e) => ({ ...e })), defaultEffort: 'medium' },
     }
+  }
+
+  private async requestImages(options: GenerateOptionsLike, route: AdapterRouteConfig) {
+    const images = new Map<BlockLike, string>()
+    const urls = new Map<string, string>()
+    for (const { content } of options.messages) {
+      for (const block of content) {
+        if (block.type !== 'image' || block.offloaded) continue
+        options.signal?.throwIfAborted()
+        if (!profile(route, options.model).vision) {
+          throw new AdapterError(options.model + ' não aceita imagens nesta rota. Escolha um modelo com visão.', 'INVALID_REQUEST')
+        }
+        const ref = block.attachment
+        if (!ref?.attachmentId) throw new AdapterError('Referência de imagem ausente', 'INVALID_REQUEST')
+        let url = urls.get(ref.attachmentId)
+        if (!url) {
+          const store = this.deps.resolveAttachments?.()
+          if (!store?.readImageRequest) throw new AdapterError('Serviço de imagens do Harness indisponível', 'INVALID_REQUEST')
+          const target = this.imageRequestTarget(options.provider, options.model, ref)
+          const version = await store.readImageRequest(ref, target, options.signal)
+          if (!version.data?.length || !/^image\/(png|jpeg|webp|gif)$/u.test(version.mediaType)) {
+            throw new AdapterError('Formato de imagem inválido', 'INVALID_REQUEST')
+          }
+          url = 'data:' + version.mediaType + ';base64,' + Buffer.from(version.data).toString('base64')
+          urls.set(ref.attachmentId, url)
+        }
+        images.set(block, url)
+      }
+    }
+    return images
   }
 
   async *stream(options: GenerateOptionsLike): AsyncIterable<StreamChunkLike> {
     const route = this.deps.routes[options.provider]
     if (!route) throw new AdapterError(`rota "${options.provider}" não é deste adaptador`, 'NO_ADAPTER')
     const fetchImpl = this.deps.fetchImpl ?? fetch
-    const body = JSON.stringify(toWireBody(options, route))
+    const images = await this.requestImages(options, route)
+    options.signal?.throwIfAborted()
+    const body = JSON.stringify(toWireBody(options, route, images))
     const maxAttempts = route.maxKeyAttempts ?? Number.POSITIVE_INFINITY
     let attempts = 0
     let lastError: AdapterError | undefined
@@ -525,7 +610,7 @@ export class RotatingOpenAiAdapter {
         }
       } catch (error) {
         if (error instanceof AdapterError && error.code === 'ABORTED') throw error
-        this.deps.rotation.recordFailure(options.provider, ref, 'PROVIDER_ERROR')
+        this.deps.rotation.recordFailure(options.provider, ref, error instanceof AdapterError ? error.code : 'PROVIDER_ERROR')
         throw error
       }
       this.deps.rotation.recordSuccess(options.provider, ref, tokens)

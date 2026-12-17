@@ -13,73 +13,90 @@
  * (`POST {baseURL}/chat/completions`, SSE `data:`), com tool calls e usage.
  */
 
+import { capabilities, describe, reasoningParams } from './capabilities.js'
 import { KeyRotation } from './core.js'
 
-                                     
-            
-               
-                        
-                    
- 
 
-                                     
-                                                            
-                      
-                                                                         
-                 
-                              
-                                                                              
-                                  
-                                                                                
-                         
- 
+
+
+
+
+
+
+
+                                     
+
+                         
+
+
+                                                            
+
+                                                                 
+
+
 
 /** Resolve o valor de uma referência de credencial na hora do disparo. */
-                                                                             
 
-                                      
-                  
-               
-                                  
-                 
-                                                                                               
-                      
-                    
-                 
-                      
-                  
-                          
- 
 
-                              
-              
-                               
-                     
-                   
- 
 
-                            
-              
-               
-             
-               
-                    
-                        
- 
 
-                             
-                                                             
-                                                       
-                                                            
-                                                                                                 
-                                                          
-                                                                                                                           
-                                                                                                                                             
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 export class AdapterError extends Error {
-           code        
-           status         
-           providerRetryAfterMs         
+           code
+           status
+           providerRetryAfterMs
   constructor(message        , code        , status         , providerRetryAfterMs         ) {
     super(message)
     this.name = 'LlmError'
@@ -127,10 +144,37 @@ function textOf(blocks                      )         {
 }
 
 /** Mensagens do dsh → Chat Completions (system/developer/user/assistant/tool). */
-export function toWireMessages(options                     )                            {
+export function toWireMessages(options                     , images                                 = new Map())                            {
   const wire                            = []
   if (options.system) wire.push({ role: 'system', content: options.system })
+  const pending                            = []
+  const flush = () => {
+    if (pending.length) wire.push({ role: 'user', content: pending.splice(0) })
+  }
   for (const message of options.messages) {
+    if (message.role !== 'tool') flush()
+    if (message.content.some(b => b.type === 'image')) {
+      const parts                            = []
+      for (const block of message.content) {
+        if (block.type === 'text' && block.text) parts.push({ type: 'text', text: block.text })
+        if (block.type !== 'image') continue
+        if (block.offloaded) {
+          parts.push({ type: 'text', text: '[Imagem omitida pelo Harness por limite da requisição]' })
+          continue
+        }
+        const url = images.get(block)
+        if (!url) throw new AdapterError('Imagem sem anexo resolvido', 'INVALID_REQUEST')
+        parts.push({ type: 'image_url', image_url: { url } })
+      }
+      if (message.role === 'user') {
+        wire.push({ role: 'user', content: parts })
+        continue
+      }
+      if (message.role !== 'tool') throw new AdapterError('Imagem em papel não suportado', 'INVALID_REQUEST')
+      // A API aceita imagens no papel user. Agrupar depois de todos os resultados
+      // mantém contíguos os pares tool_calls/tool, mesmo em chamadas paralelas.
+      pending.push({ type: 'text', text: 'Imagens da ferramenta ' + (message.toolCallId ?? '') }, ...parts.filter(p => p.type === 'image_url'))
+    }
     if (message.role === 'tool') {
       wire.push({ role: 'tool', tool_call_id: message.toolCallId ?? '', content: textOf(message.content) })
       continue
@@ -152,31 +196,34 @@ export function toWireMessages(options                     )                    
     const text = textOf(message.content)
     if (text) wire.push({ role, content: text })
   }
+  flush()
   return wire
 }
 
 export const REASONING_EFFORTS = [
   { id: 'off', name: 'Off' }, { id: 'low', name: 'Low' },
   { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' },
-]         
-function reasoningWire(effort        )                          {
-  if (effort === 'off') return { chat_template_kwargs: { enable_thinking: false } }
-  return { reasoning_effort: effort, chat_template_kwargs: { enable_thinking: true } }
+]
+function profile(route                                , model        ) {
+  return capabilities(route?.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL, model)
 }
-export function toWireBody(options                     , route                    )                          {
+
+export function toWireBody(options                     , route                    , images                                 )                          {
+  const cap = profile(route, options.model)
+  const tools = cap.tools ? options.tools?.filter(t => !t.deferLoading) : undefined
   const model = route.models.find((m) => m.id === options.model)
   return {
     model: options.model,
-    messages: toWireMessages(options),
+    messages: toWireMessages(options, images),
     stream: true,
     stream_options: { include_usage: true },
-    ...(options.tools?.length
-      ? { tools: options.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
+    ...(tools?.length
+      ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
       : {}),
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
     ...((options.maxTokens ?? model?.maxTokens) !== undefined ? { max_tokens: options.maxTokens ?? model?.maxTokens } : {}),
     ...(options.stop?.length ? { stop: options.stop } : {}),
-    ...(options.reasoningEffort ? reasoningWire(options.reasoningEffort) : {}),
+    ...reasoningParams(cap, options.reasoningEffort),
   }
 }
 
@@ -197,11 +244,11 @@ export function parseRetryAfterMs(header               , now = Date.now())      
   return Number.isFinite(at) && at > now ? at - now : undefined
 }
 
-                     
-                         
-                                   
-                                                                                                  
- 
+
+
+
+
+
 
 /**
  * Traduz o SSE Chat Completions para StreamChunk do dsh. Blocos: reasoning,
@@ -216,7 +263,7 @@ export async function* parseSseStream(
   let nextIndex = 0
   const open = new Map                                             ()
   let finishKind = 'stop'
-  let usage                             
+  let usage
 
   const ensure = function* (key        , blockType        , block           )                            {
     if (!open.has(key)) {
@@ -229,20 +276,24 @@ export async function* parseSseStream(
   for await (const bytes of body) {
     if (signal?.aborted) throw new AdapterError('requisição abortada', 'ABORTED')
     buffer += decoder.decode(bytes, { stream: true })
-    let cut        
+    let cut
     while ((cut = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, cut).trim()
       buffer = buffer.slice(cut + 1)
       if (!line.startsWith('data:')) continue
       const data = line.slice(5).trim()
       if (data === '[DONE]') continue
-      let parsed   
-                                                                        
-                                                                                                                                                        
-                                    
-       
+      let parsed
+
+
+
+
       try { parsed = JSON.parse(data) } catch { continue }
-      if (parsed.error?.message) throw new AdapterError(parsed.error.message, 'PROVIDER_ERROR')
+      if (parsed.error?.message) {
+        // A NVIDIA também pode sinalizar erro de parâmetros dentro de um SSE HTTP 200.
+        const invalid = parsed.error.code === 400 || parsed.error.type === 'invalid_request_error'
+        throw new AdapterError(parsed.error.message, invalid ? 'INVALID_REQUEST' : 'PROVIDER_ERROR', invalid ? 400 : undefined)
+      }
       if (parsed.usage) {
         usage = {
           type: 'usage',
@@ -260,20 +311,20 @@ export async function* parseSseStream(
       const delta = choice.delta ?? {}
       if (delta.reasoning_content) {
         yield* ensure('reasoning', 'reasoning', { type: 'reasoning', text: '' })
-        const entry = open.get('reasoning')                                       
+        const entry = open.get('reasoning')
         entry.block.text = (entry.block.text ?? '') + delta.reasoning_content
         yield { type: 'reasoning-delta', index: entry.index, text: delta.reasoning_content }
       }
       if (delta.content) {
         yield* ensure('text', 'text', { type: 'text', text: '' })
-        const entry = open.get('text')                                       
+        const entry = open.get('text')
         entry.block.text = (entry.block.text ?? '') + delta.content
         yield { type: 'text-delta', index: entry.index, text: delta.content }
       }
       for (const call of delta.tool_calls ?? []) {
         const key = `tool:${call.index ?? 0}`
         yield* ensure(key, 'tool-call', { type: 'tool-call', id: call.id ?? '', name: call.function?.name ?? '', arguments: '' })
-        const entry = open.get(key)                                       
+        const entry = open.get(key)
         if (call.id) entry.block.id = call.id
         if (call.function?.name) entry.block.name = call.function.name
         const argsDelta = call.function?.arguments ?? ''
@@ -297,20 +348,21 @@ export async function* parseSseStream(
   yield { type: 'finish', reason: { kind: finishKind } }
 }
 
-                              
-                       
-                                            
-                                       
-                          
-                                                                             
- 
+
+
+
+
+
+
+
+
 
 /**
  * Adaptador no formato do `LlmAdapter` do dsh (estrutural: sem importar o
  * pacote, para o plugin instalar fora do monorepo deles).
  */
 export class RotatingOpenAiAdapter {
-                   deps             
+                   deps
           windows = new Map                ()
           refreshAfter = 0
           refreshing                            = undefined
@@ -434,9 +486,11 @@ export class RotatingOpenAiAdapter {
   }
 
   async listModels(provider        )                                                                                       {
-    return (this.deps.routes[provider]?.models ?? []).map((m) => ({
-      provider, id: m.id, name: m.name ?? m.id, inputModalities: ['text'],
-    }))
+    const route = this.deps.routes[provider]
+    return (route?.models ?? []).map(m => {
+      const { inputModalities, description } = describe(profile(route, m.id))
+      return { provider, id: m.id, name: m.name ?? m.id, inputModalities, ...(description ? { description } : {}) }
+    })
   }
 
   async resolveModel(provider        , model        )                                   {
@@ -444,21 +498,52 @@ export class RotatingOpenAiAdapter {
     const found = route?.models.find((m) => m.id === model)
     const contextWindow = found ? await this.contextWindow(route, found) : undefined
     return {
-      provider, id: model, name: found?.name ?? model, inputModalities: ['text'],
+      provider, id: model, name: found?.name ?? model, ...describe(profile(route, model)),
       ...(contextWindow ? { context: { contextWindow } } : {}),
       ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
-      reasoning: { efforts: REASONING_EFFORTS.map((e) => ({ ...e })), defaultEffort: 'medium' },
     }
+  }
+
+          async requestImages(options                     , route                    ) {
+    const images = new Map                   ()
+    const urls = new Map                ()
+    for (const { content } of options.messages) {
+      for (const block of content) {
+        if (block.type !== 'image' || block.offloaded) continue
+        options.signal?.throwIfAborted()
+        if (!profile(route, options.model).vision) {
+          throw new AdapterError(options.model + ' não aceita imagens nesta rota. Escolha um modelo com visão.', 'INVALID_REQUEST')
+        }
+        const ref = block.attachment
+        if (!ref?.attachmentId) throw new AdapterError('Referência de imagem ausente', 'INVALID_REQUEST')
+        let url = urls.get(ref.attachmentId)
+        if (!url) {
+          const store = this.deps.resolveAttachments?.()
+          if (!store?.readImageRequest) throw new AdapterError('Serviço de imagens do Harness indisponível', 'INVALID_REQUEST')
+          const target = this.imageRequestTarget(options.provider, options.model, ref)
+          const version = await store.readImageRequest(ref, target, options.signal)
+          if (!version.data?.length || !/^image\/(png|jpeg|webp|gif)$/u.test(version.mediaType)) {
+            throw new AdapterError('Formato de imagem inválido', 'INVALID_REQUEST')
+          }
+          url = 'data:' + version.mediaType + ';base64,' + Buffer.from(version.data).toString('base64')
+          urls.set(ref.attachmentId, url)
+        }
+        images.set(block, url)
+      }
+    }
+    return images
   }
 
   async *stream(options                     )                                 {
     const route = this.deps.routes[options.provider]
     if (!route) throw new AdapterError(`rota "${options.provider}" não é deste adaptador`, 'NO_ADAPTER')
     const fetchImpl = this.deps.fetchImpl ?? fetch
-    const body = JSON.stringify(toWireBody(options, route))
+    const images = await this.requestImages(options, route)
+    options.signal?.throwIfAborted()
+    const body = JSON.stringify(toWireBody(options, route, images))
     const maxAttempts = route.maxKeyAttempts ?? Number.POSITIVE_INFINITY
     let attempts = 0
-    let lastError                          
+    let lastError
 
     while (attempts < maxAttempts) {
       attempts += 1
@@ -471,7 +556,7 @@ export class RotatingOpenAiAdapter {
         if (rotate && attempts < maxAttempts) continue
         throw lastError
       }
-      let response          
+      let response
       try {
         response = await fetchImpl(`${route.baseURL.replace(/\/+$/u, '')}/chat/completions`, {
           method: 'POST',
@@ -525,7 +610,7 @@ export class RotatingOpenAiAdapter {
         }
       } catch (error) {
         if (error instanceof AdapterError && error.code === 'ABORTED') throw error
-        this.deps.rotation.recordFailure(options.provider, ref, 'PROVIDER_ERROR')
+        this.deps.rotation.recordFailure(options.provider, ref, error instanceof AdapterError ? error.code : 'PROVIDER_ERROR')
         throw error
       }
       this.deps.rotation.recordSuccess(options.provider, ref, tokens)

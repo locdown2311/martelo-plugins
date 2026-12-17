@@ -16,9 +16,9 @@
  */
 
 import { KeyRotation, ROTATABLE_CODES } from './core.js'
-                                                            
+
 import { RotatingOpenAiAdapter, nimRoute } from './adapter.js'
-                                                      
+
 
 export * from './core.js'
 export * from './adapter.js'
@@ -26,30 +26,31 @@ export * from './adapter.js'
 export const name = 'martelo-llm-key-rotation'
 export const inject = ['llm']
 
-                                                        
-                                                                             
-                                                                                                          
- 
 
-                                                                
-                                           
- 
+                                                                 
 
-                               
-                  
-                                                          
-                      
- 
 
-                         
-                                                                                                                           
-                                                                         
-                                                                                                                                              
-                                                    
-                                                                                                  
-                                                                             
-                        
- 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 function adapterRoutes(config        )                                     {
   const routes                                     = {}
@@ -57,7 +58,7 @@ function adapterRoutes(config        )                                     {
     if (!routeConfig.adapter) continue
     routes[route] = 'nim' in routeConfig.adapter && routeConfig.adapter.nim
       ? { ...nimRoute(routeConfig.adapter.models), ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
-      : routeConfig.adapter                      
+      : routeConfig.adapter
   }
   return routes
 }
@@ -96,7 +97,7 @@ export function apply(ctx               , config        )              {
 
   const routes = adapterRoutes(config)
   const providers = Object.keys(routes)
-  let releaseAdapter                          
+  let releaseAdapter
   if (providers.length > 0) {
     if (!ctx.llm?.registerAdapter) {
       throw new Error('llm-key-rotation: rota com adapter exige o serviço llm do dsh (ctx.llm)')
@@ -105,6 +106,7 @@ export function apply(ctx               , config        )              {
       rotation,
       routes,
       logger: ctx.logger,
+      resolveAttachments: () => ctx.get?.('attachments'),
       resolveCredential: async (ref) => {
         current.set(providers.find((p) => config.routes[p].keys.some((k) => k.ref === ref)) ?? '', ref)
         // credentials é opcional: ctx.get (não ctx.credentials, que sem

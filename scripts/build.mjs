@@ -19,7 +19,8 @@ for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
     const js = stripTypeScriptTypes(code).replace(/(from\s+['"][^'"]+)\.ts(['"])/g, '$1.js$2')
     const out = join(lib, relative(src, join(src, file)).replace(/\.ts$/, '.js'))
     mkdirSync(dirname(out), { recursive: true })
-    writeFileSync(out, pkg === 'browser-interno' ? js.replace(/[ \t]+$/gm, '') : js)
+    const trim = pkg === 'browser-interno' || (pkg === 'llm-key-rotation' && file !== 'core.ts')
+    writeFileSync(out, trim ? js.replace(/[ \t]+$/gm, '') : js)
   }
   console.log(`lib gerado: packages/${pkg}/lib`)
 }
