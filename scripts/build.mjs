@@ -14,12 +14,12 @@ for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
   for (const file of readdirSync(src, { recursive: true })) {
     if (!String(file).endsWith('.ts')) continue
     // src/client vira lib/client.js (bundle __ModuleLoader__) abaixo, não ESM solto.
-    if (pkg === 'browser-interno' && String(file).startsWith('client/')) continue
+    if (pkg === 'browser-interno' && String(file).replaceAll('\\', '/').startsWith('client/')) continue
     const code = readFileSync(join(src, file), 'utf8')
     const js = stripTypeScriptTypes(code).replace(/(from\s+['"][^'"]+)\.ts(['"])/g, '$1.js$2')
     const out = join(lib, relative(src, join(src, file)).replace(/\.ts$/, '.js'))
     mkdirSync(dirname(out), { recursive: true })
-    writeFileSync(out, js)
+    writeFileSync(out, pkg === 'browser-interno' ? js.replace(/[ \t]+$/gm, '') : js)
   }
   console.log(`lib gerado: packages/${pkg}/lib`)
 }
@@ -57,12 +57,12 @@ ${register}
           const resolved = value && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
           return typeof resolved === 'string' && resolved ? resolved : undefined
         }
-        registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => BrowserPanel(props))
+        registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => h(BrowserPanel, { ...props, key: props.session }))
       },
     }
   },
 })
 `
-  writeFileSync(join(root, 'packages/browser-interno/lib/client.js'), bundle)
+  writeFileSync(join(root, 'packages/browser-interno/lib/client.js'), bundle.replace(/[ \t]+$/gm, ''))
   console.log('client bundle gerado: packages/browser-interno/lib/client.js')
 }

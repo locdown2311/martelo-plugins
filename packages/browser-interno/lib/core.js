@@ -10,23 +10,23 @@
  */
 
 import { spawn } from 'node:child_process'
-                                                      
+
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 
-                                
-                                                                                   
-                         
-                                                               
-                      
-                                             
-                    
-                                                                  
-               
-                                       
-                    
- 
+
+                                                                              
+
+                                        
+
+                           
+
+                                 
+
+                         
+
+
 
 export function validateConfig(config                = {})                                                                                          {
   if (config.executablePath !== undefined && !/\S/u.test(config.executablePath)) {
@@ -73,19 +73,19 @@ export function findExecutable(config                = {}, exists               
 }
 
 /** Transporte CDP mínimo (injetável nos testes). */
-                               
-                             
-                                                      
-               
- 
+
+
+
+
+
 
 export class CdpClient {
           nextId = 1
                    pending = new Map                                                                       ()
                    listeners = new Map                                                            ()
 
-                   transport              
-                   timeoutMs        
+                   transport
+                   timeoutMs
 
   constructor(transport              , timeoutMs = 30_000) {
     this.transport = transport
@@ -94,7 +94,7 @@ export class CdpClient {
   }
 
           dispatch(raw        )       {
-    let msg                                                                                                                        
+    let msg
     try { msg = JSON.parse(raw) } catch { return }
     if (msg.id !== undefined) {
       const entry = this.pending.get(msg.id)
@@ -138,12 +138,12 @@ export class CdpClient {
   }
 }
 
-                               
-             
-               
-              
-                                         
- 
+
+
+
+
+
+
 
 const SNAPSHOT_EXPRESSION = `(() => ({
   url: location.href,
@@ -154,9 +154,9 @@ const SNAPSHOT_EXPRESSION = `(() => ({
 
 /** Uma aba/sessão do navegador interno. */
 export class BrowserPage {
-                   cdp           
-           targetId        
-                   sessionId        
+                   cdp
+           targetId
+                   sessionId
 
   constructor(cdp           , targetId        , sessionId        ) {
     this.cdp = cdp
@@ -171,7 +171,16 @@ export class BrowserPage {
   async navigate(url        )                {
     if (!/^https?:\/\//u.test(url)) throw new Error('browser-interno: só URLs http(s)')
     await this.call('Page.enable')
-    await this.call('Page.navigate', { url })
+    const result = await this.call                        ('Page.navigate', { url })
+    if (result.errorText) throw new Error(result.errorText)
+  }
+
+  async history(action        )                {
+    if (action === 'reload') { await this.call('Page.reload'); return }
+    if (action !== 'back' && action !== 'forward') throw new Error('Ação inválida')
+    const { entries, currentIndex } = await this.call                                                     ('Page.getNavigationHistory')
+    const entry = entries[currentIndex + (action === 'back' ? -1 : 1)]
+    if (entry) await this.call('Page.navigateToHistoryEntry', { entryId: entry.id })
   }
 
   async snapshot()                        {
@@ -274,8 +283,8 @@ export class BrowserPage {
   }
 
   /** Screenshot PNG em base64. */
-  async screenshot()                  {
-    const result = await this.call                   ('Page.captureScreenshot', { format: 'png' })
+  async screenshot(format                 = "png")                  {
+    const result = await this.call                   ('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality: 75 } : {}) })
     if (!result.data) throw new Error('browser-interno: screenshot vazio')
     return result.data
   }
@@ -283,10 +292,13 @@ export class BrowserPage {
 
 /** Navegador interno: processo Chromium + perfil persistente + abas por chave. */
 export class InternalBrowser {
-          process                          
-          cdp                       
+           manual = new Set        ()
+          starting
+                   opening = new Map                              ()
+          process
+          cdp
                    pages = new Map                     ()
-                   config                                   
+                   config
 
   constructor(config                = {}) {
     this.config = validateConfig(config)
@@ -296,23 +308,34 @@ export class InternalBrowser {
 
   async start()                {
     if (this.cdp) return
+    this.starting ??= this.launch().finally(() => { this.starting = undefined })
+    await this.starting
+  }
+
+          async launch()                {
     const executable = findExecutable(this.config)
     mkdirSync(this.config.userDataDir, { recursive: true })
     const args = [
       `--remote-debugging-port=${this.config.port}`,
       `--user-data-dir=${this.config.userDataDir}`,
-      '--no-first-run', '--no-default-browser-check',
+      '--window-size=1280,800', '--no-first-run', '--no-default-browser-check',
       ...(this.config.headless ? ['--headless=new'] : []),
       'about:blank',
     ]
     this.process = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-    const wsUrl = await this.waitForDevToolsUrl().catch((error) => { this.process = undefined; throw error })
+    const wsUrl = await this.waitForDevToolsUrl().catch((error) => { this.process?.kill(); this.process = undefined; throw error })
     const socket = new WebSocket(wsUrl)
     await new Promise      ((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), { once: true })
       socket.addEventListener('error', () => reject(new Error('browser-interno: falha ao conectar no CDP')), { once: true })
     })
-    this.cdp = new CdpClient({
+    socket.addEventListener('close', () => {
+      if (this.cdp !== client) return
+      this.pages.clear()
+      this.cdp = undefined
+      client.close()
+    })
+    const client = this.cdp = new CdpClient({
       send: (m) => socket.send(m),
       onMessage: (listener) => socket.addEventListener('message', (e) => listener(String(e.data))),
       close: () => socket.close(),
@@ -320,14 +343,19 @@ export class InternalBrowser {
   }
 
           waitForDevToolsUrl()                  {
-    const proc = this.process                
+    const proc = this.process
     return new Promise((resolve, reject) => {
       let buffer = ''
       const timer = setTimeout(() => reject(new Error('browser-interno: navegador não abriu a porta de depuração')), this.config.timeoutMs)
       const onData = (chunk        ) => {
         buffer += chunk.toString()
         const match = buffer.match(/DevTools listening on (ws:\/\/\S+)/u)
-        if (match) { clearTimeout(timer); resolve(match[1]) }
+        if (match) {
+          clearTimeout(timer)
+          proc.stderr?.off('data', onData)
+          proc.stdout?.off('data', onData)
+          resolve(match[1])
+        }
       }
       proc.stderr?.on('data', onData)
       proc.stdout?.on('data', onData)
@@ -342,10 +370,24 @@ export class InternalBrowser {
     await this.start()
     const existing = this.pages.get(sessionKey)
     if (existing) return existing
-    const cdp = this.cdp             
-    const { targetId } = await cdp.call                      ('Target.createTarget', { url: 'about:blank' })
+    let pending = this.opening.get(sessionKey)
+    if (!pending) {
+      pending = this.openPage(sessionKey).finally(() => this.opening.delete(sessionKey))
+      this.opening.set(sessionKey, pending)
+    }
+    return pending
+  }
+
+          async openPage(sessionKey        )                       {
+    const cdp = this.cdp
+    // Em headless o Chrome pode suspender a captura de abas em segundo plano.
+    // Uma janela invisível por conversa mantém cada superfície renderizável.
+    const { targetId } = await cdp.call                      ('Target.createTarget', { url: 'about:blank', newWindow: this.config.headless })
     const { sessionId } = await cdp.call                       ('Target.attachToTarget', { targetId, flatten: true })
     const page = new BrowserPage(cdp, targetId, sessionId)
+    await cdp.call('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+    }, sessionId)
     this.pages.set(sessionKey, page)
     return page
   }
@@ -358,6 +400,7 @@ export class InternalBrowser {
   }
 
   async close()                {
+    this.manual.clear()
     this.pages.clear()
     this.cdp?.close()
     this.cdp = undefined
@@ -366,31 +409,31 @@ export class InternalBrowser {
   }
 }
 
-                                    
-                  
-                   
-                    
-                        
- 
 
-                                  
-                                                                            
-              
-                   
-             
-                     
-                           
-                       
-                        
-                         
-                         
-                      
-   
- 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 /** Valida/normaliza um evento Page.screencastFrame do CDP. */
 export function parseScreencastFrame(params         )                              {
-  const p = params                                                                               
+  const p = params
   if (typeof p?.data !== 'string' || typeof p.sessionId !== 'number') return undefined
   const m = p.metadata ?? {}
   const num = (v         , fallback        ) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
@@ -409,14 +452,14 @@ export function parseScreencastFrame(params         )                           
   }
 }
 
-                             
-                                                                            
-           
-           
-                                      
-                     
-                    
- 
+
+                                                  
+
+
+
+
+
+
 
 /** Clique do painel → sequência CDP Input (mover, apertar, soltar). */
 export function mouseToCdp(input            )                            {
@@ -449,17 +492,21 @@ export function panelPointToPage(
   }
 }
 
-                           
-             
-               
-               
-                    
- 
+
+
+
+
+
+
 
 /** Tecla do painel → CDP Input (keyDown/keyUp; texto imprimível vai junto). */
 export function keyToCdp(input          )                            {
   const base = {
     key: input.key,
+    windowsVirtualKeyCode: ({
+      Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37,
+      ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46,
+    }                          )[input.key] ?? (input.key.length === 1 ? input.key.toUpperCase().charCodeAt(0) : 0),
     ...(input.code ? { code: input.code } : {}),
     modifiers: input.modifiers ?? 0,
     ...(input.text ? { text: input.text, unmodifiedText: input.text } : {}),

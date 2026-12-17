@@ -14,9 +14,9 @@
  */
 
 import { InternalBrowser, validateConfig } from './core.js'
-                                              
+
 import { createPanelHandler, startPanelServer } from './panel.js'
-                                                          
+
 
 export * from './core.js'
 export * from './panel.js'
@@ -24,19 +24,21 @@ export * from './panel.js'
 export const name = 'martelo-browser-interno'
 export const inject = ['browserUse', 'tools']
 
-                                                                      
 
-                          
-              
-                     
-                                     
-                                                                        
-           
-                                   
-                                                                                           
-   
-                                                                                                           
- 
+
+
+
+
+
+
+
+                                                         
+
+
+
+
+
+
 
 const jsonOutput                           = {
   schema: { type: 'object' },
@@ -50,18 +52,18 @@ const jsonOutput                           = {
   }],
 }
 
-                         
-                                                             
-                                                    
-                                                                         
-                                                    
-                                          
-                                             
-                        
- 
+
+
+
+
+
+
+
+
+
 
 const sessionParam = {
-  session: { type: 'string', description: 'Chave da aba/sessão (uma por conversa). Padrão: default.' },
+  session: { type: 'string', description: 'A conversa ativa define a aba automaticamente. Usado apenas fora do agente.' },
 }
 
 export function tools(browser                 )                   {
@@ -126,9 +128,11 @@ export function tools(browser                 )                   {
   return defs.map((def) => ({
     ...def,
     output: jsonOutput,
-    async execute(args                         , exec                           ) {
+    async execute(args                         , exec            ) {
       if (exec?.signal?.aborted) throw new Error(`${def.name}: cancelado`)
-      return def.execute(args)
+      const session = exec?.agent?.session?.id ?? key(args)
+      if (browser.manual?.has(session)) throw new Error('Controle manual ativo. Aguarde o usuário devolver a aba ao agente.')
+      return def.execute({ ...args, session })
     },
   }))
 }
@@ -147,8 +151,8 @@ export function apply(ctx               , config         = {})                  
   if (!ctx.provide) ctx.marteloBrowserInterno = browser
   // Painel sobe async: provide já, valor via ctx.set quando subir.
   const releasePanel = ctx.provide ? ctx.provide('marteloBrowserPanel', undefined) : undefined
-  let panel                         
-  let releaseRoute                          
+  let panel
+  let releaseRoute
   if (config.panel !== false) {
     // Caminho oficial: rota prefixo no webServer do dsh (mesma origem da GUI,
     // auth 'required' do próprio dsh) — sem porta fixa, sem token publicado,
@@ -159,7 +163,7 @@ export function apply(ctx               , config         = {})                  
     // webServer ainda não ativou, volta undefined, caíamos no standalone e a
     // rota /martelo-panel nunca existia: "canal desconectado" na aba).
     // ctx.inject espera o serviço e re-executa se ele reiniciar.
-                                                                             
+
     const mountRoute = (webServer           ) => {
       try {
         const handler = createPanelHandler(browser, { ...config, requireToken: false })

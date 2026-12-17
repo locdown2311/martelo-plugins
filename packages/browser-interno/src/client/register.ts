@@ -38,9 +38,10 @@ export function registerBrowserView(
     id: 'martelo-browser',
     order: config.order ?? 45,
     label: () => 'Navegador',
-  }, () => component({
+    inject: (sessionId: string) => ({ browserSession: sessionId }),
+  }, ({ browserSession }: { browserSession?: string } = {}) => component({
     panelBase: config.panelBase ?? '',
     panelToken: config.panelToken ?? '',
-    session: config.session ?? 'default',
+    session: browserSession ?? config.session ?? 'default',
   })))
 }

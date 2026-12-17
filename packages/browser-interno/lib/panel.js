@@ -15,25 +15,25 @@
  */
 
 import { createServer } from 'node:http'
-                                                                        
+
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-                                                                 
+
 import { modifiersOf } from './core.js'
 
-                              
-                                                    
-                    
-                                                                     
-                     
-                                                  
-                            
- 
 
-                              
-              
-               
-                        
- 
+                                              
+
+
+
+                                         
+
+
+
+
+
+
+
+
 
 function authorized(req                 , url     , token        )          {
   const given = String(req.headers['x-martelo-panel-token'] ?? url.searchParams.get('token') ?? '')
@@ -61,11 +61,11 @@ async function readBody(req                 )                                   
   return raw ? JSON.parse(raw)                            : {}
 }
 
-                               
-                                                                   
-               
-                        
- 
+
+
+
+
+
 
 /** Handler do painel, para montar na rota do webServer do dsh (mesma origem,
  * auth do próprio dsh, sem porta/token próprios) ou em servidor standalone. */
@@ -95,6 +95,31 @@ export function createPanelHandler(browser                 , config             
     if (config.requireToken !== false && !authorized(req, url, token)) return json(req, res, 401, { error: 'token inválido' })
     try {
       const session = String(url.searchParams.get('session') ?? 'default')
+      if (req.method === 'POST' && url.pathname === '/panel/control') {
+        const body = await readBody(req)
+        const key = String(body.session ?? 'default')
+        if (body.manual === true) browser.manual.add(key)
+        else if (body.manual === false) browser.manual.delete(key)
+        else return json(req, res, 400, { error: 'Controle inválido' })
+        return json(req, res, 200, { manual: browser.manual.has(key) })
+      }
+      if (req.method === 'POST' && url.pathname === '/panel/history') {
+        const body = await readBody(req)
+        const page = await browser.page(String(body.session ?? 'default'))
+        await page.history(String(body.action))
+        return json(req, res, 200, { ok: true })
+      }
+      // Resposta finita para o protocolo do Desktop e fallback sem EventSource.
+      if (req.method === 'GET' && url.pathname === '/panel/preview') {
+        const page = await browser.page(session)
+        const state = await page.state()
+        const data = await page.screenshot('jpeg')
+        res.setHeader('cache-control', 'no-store')
+        return json(req, res, 200, {
+          ...state, manual: browser.manual.has(session), running: true,
+          frame: { data, metadata: { deviceWidth: state.viewport.width, deviceHeight: state.viewport.height } },
+        })
+      }
       if (req.method === 'GET' && url.pathname === '/panel/state') {
         if (!browser.running) return json(req, res, 200, { running: false, url: '', title: '', viewport: { width: 1280, height: 800 } })
         const state = await (await browser.page(session)).state()
@@ -121,19 +146,36 @@ export function createPanelHandler(browser                 , config             
           res.end()
           return
         }
-        send('state', { running: true, ...(await page.state()) })
+        const state = await page.state()
+        send('state', { running: true, ...state, manual: browser.manual?.has(session) ?? false })
         // about:blank estático não gera frame de screencast: manda um
         // screenshot inicial para a aba nunca ficar em "Abrindo a aba…".
         try {
-          const shot = await page.screenshot()
-          send('frame', { data: shot, metadata: { deviceWidth: 1280, deviceHeight: 800 } })
+          const shot = await page.screenshot('jpeg')
+          send('frame', { data: shot, metadata: { deviceWidth: state.viewport.width, deviceHeight: state.viewport.height } })
         } catch { /* screencast segue */ }
         const stop = await page.startScreencast(
           (frame                 ) => send('frame', frame),
           { quality: config.screencastQuality },
         )
-        stops.add(stop)
-        req.on('close', () => { stops.delete(stop); void stop() })
+        let busy = false
+        const refresh = setInterval(async () => {
+          if (busy) return
+          busy = true
+          try {
+            send('state', { running: true, ...await page.state(), manual: browser.manual?.has(session) ?? false })
+          } catch { res.end() }
+          finally { busy = false }
+        }, 800)
+        const dispose = async () => {
+          if (!stops.delete(dispose)) return
+          clearInterval(refresh)
+          res.end()
+          await stop()
+        }
+        stops.add(dispose)
+        res.once('close', () => void dispose())
+        if (res.destroyed) await dispose()
         return
       }
       if (req.method === 'POST' && url.pathname === '/panel/navigate') {
@@ -171,6 +213,7 @@ export function createPanelHandler(browser                 , config             
       }
       return json(req, res, 404, { error: 'rota desconhecida' })
     } catch (error) {
+      if (res.headersSent) { res.end(); return }
       return json(req, res, 500, { error: (error         ).message })
     }
   }

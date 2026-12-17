@@ -29,6 +29,7 @@ export interface BrowserPanelProps {
 }
 
 interface PanelState {
+  manual: boolean
   running: boolean
   url: string
   title: string
@@ -37,8 +38,8 @@ interface PanelState {
 
 const styles: Record<string, CSSProperties> = {
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 320, background: '#111', color: '#eee' },
-  bar: { display: 'flex', gap: 8, padding: 8, alignItems: 'center', background: '#1c1c1c' },
-  address: { flex: 1, padding: '6px 10px', borderRadius: 6, border: '1px solid #444', background: '#222', color: '#eee' },
+  bar: { flexWrap: 'wrap', display: 'flex', gap: 8, padding: 8, alignItems: 'center', background: '#1c1c1c' },
+  address: { minWidth: 60, flex: 1, padding: '6px 10px', borderRadius: 6, border: '1px solid #444', background: '#222', color: '#eee' },
   button: { padding: '6px 12px', borderRadius: 6, border: '1px solid #444', background: '#2a2a2a', color: '#eee', cursor: 'pointer' },
   stage: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', outline: 'none' },
   frame: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', cursor: 'pointer', userSelect: 'none' },
@@ -49,42 +50,71 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
   const [frame, setFrame] = useState<ScreencastFrame | undefined>()
   const [state, setState] = useState<PanelState | undefined>()
   const [address, setAddress] = useState('')
+  const [commandError, setCommandError] = useState<string | undefined>()
   const [error, setError] = useState<string | undefined>()
-  const [takeover, setTakeover] = useState(true)
+  const [takeover, setTakeover] = useState(false)
+  const editing = useRef(false)
+  const revision = useRef(0)
+  const queue = useRef(Promise.resolve())
   const imgRef = useRef<HTMLImageElement>(null)
 
   useEffect(() => {
     const base = panelBase || '/martelo-panel'
-    const framesUrl = `${base}/panel/frames?session=${encodeURIComponent(session)}&token=${encodeURIComponent(panelToken)}`
-    const source = new EventSource(framesUrl)
-    source.addEventListener('frame', (event) => {
-      setFrame(JSON.parse((event as MessageEvent).data) as ScreencastFrame)
-      setError(undefined)
-    })
-    source.addEventListener('state', (event) => {
-      const next = JSON.parse((event as MessageEvent).data) as PanelState
+    const query = '?session=' + encodeURIComponent(session)
+    let closed = false
+    let timer: ReturnType<typeof setTimeout>
+    let source: EventSource | undefined
+    const controller = new AbortController()
+    const update = (next: PanelState) => {
       setState(next)
-      setAddress(next.url)
-      setError(undefined)
-    })
-    source.addEventListener('panel-error', (event) => {
-      const data = JSON.parse((event as MessageEvent).data) as { error?: string }
-      setError(`painel: ${data.error ?? 'erro no host do plugin'}`)
-    })
-    // EventSource não expõe status/corpo: sonda /panel/state para mostrar a
-    // causa real (404 rota ausente, 401/403 auth, 500 com mensagem) em vez
-    // de genérico que exige print para diagnosticar.
-    source.onerror = () => {
-      void fetch(`${base}/panel/state?session=${encodeURIComponent(session)}`, {
-        headers: { 'x-martelo-panel-token': panelToken },
-      }).then(async (response) => {
-        const body = await response.text().catch(() => '')
-        setError(response.ok
-          ? `canal SSE caiu mas ${base}/panel/state respondeu 200 — recarregue a aba`
-          : `canal do painel: GET ${base}/panel/state → HTTP ${response.status}${body ? ` — ${body.slice(0, 200)}` : ''}`)
-      }).catch((e) => setError(`canal do painel: GET ${base}/panel/state falhou (${(e as Error).message})`))
+      if (!editing.current) setAddress(next.url === 'about:blank' ? '' : next.url)
+      setTakeover(next.manual)
     }
-    return () => source.close()
+    const preview = async () => {
+      let delay = 140
+      const current = revision.current
+      try {
+        const response = await fetch(base + '/panel/preview' + query, {
+          signal: controller.signal, headers: { 'x-martelo-panel-token': panelToken },
+        })
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? 'HTTP ' + response.status)
+        const next = await response.json()
+        if (!closed && current === revision.current) {
+          update(next)
+          setFrame(next.frame)
+          setError(undefined)
+        }
+      } catch (e) {
+        if (!closed) setError('Falha ao abrir a aba. ' + (e as Error).message)
+        delay = 2500
+      }
+      if (!closed) timer = setTimeout(preview, document.hidden ? 2000 : delay)
+    }
+    const fallback = () => {
+      if (closed) return
+      clearTimeout(timer)
+      source?.close()
+      void preview()
+    }
+    if (location.protocol === 'dsh-app:' || typeof EventSource === 'undefined') fallback()
+    else {
+      source = new EventSource(base + '/panel/frames' + query + '&token=' + encodeURIComponent(panelToken))
+      timer = setTimeout(fallback, 6000)
+      source.addEventListener('frame', event => {
+        clearTimeout(timer)
+        setFrame(JSON.parse((event as MessageEvent).data))
+        setError(undefined)
+      })
+      source.addEventListener('state', event => update(JSON.parse((event as MessageEvent).data)))
+      source.addEventListener('panel-error', event => setError(JSON.parse((event as MessageEvent).data).error))
+      source.onerror = fallback
+    }
+    return () => {
+      closed = true
+      controller.abort()
+      clearTimeout(timer)
+      source?.close()
+    }
   }, [panelBase, panelToken, session])
 
   const post = async (path: string, body: Record<string, unknown>) => {
@@ -97,13 +127,24 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
     return response.json()
   }
 
+  const command = (path: string, body: Record<string, unknown>) => {
+    queue.current = queue.current.then(async () => {
+      setCommandError(undefined)
+      const result = await post(path, body)
+      if (typeof result.manual === 'boolean') {
+        revision.current++
+        setTakeover(result.manual)
+      }
+    }).catch((e) => setCommandError(e.message))
+    return queue.current
+  }
+
   const navigate = async () => {
-    const url = /^https?:\/\//u.test(address) ? address : `https://${address}`
-    try {
-      const next = await post('/panel/navigate', { url }) as PanelState
-      setState({ running: true, ...next })
-      setError(undefined)
-    } catch (e) { setError((e as Error).message) }
+    if (!address.trim()) return
+    editing.current = false
+    const value = address.trim()
+    const url = /^https?:\/\//iu.test(value) ? value : 'https://' + value
+    await command('/panel/navigate', { url })
   }
 
   const pagePoint = (event: MouseEvent | WheelEvent) => {
@@ -121,7 +162,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
     if (!takeover) return
     const point = pagePoint(event)
     if (!point) return
-    await post('/panel/input', {
+    await command('/panel/input', {
       kind: 'mouse', ...point,
       button: event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left',
       clickCount: event.detail || 1,
@@ -133,14 +174,15 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
     if (!takeover) return
     const point = pagePoint(event)
     if (!point) return
-    await post('/panel/input', { kind: 'wheel', ...point, deltaX: event.deltaX, deltaY: event.deltaY })
+    await command('/panel/input', { kind: 'wheel', ...point, deltaX: event.deltaX, deltaY: event.deltaY })
       .catch((e) => setError((e as Error).message))
   }
 
   const onKeyDown = async (event: KeyboardEvent) => {
     if (!takeover) return
     event.preventDefault()
-    await post('/panel/input', {
+    event.stopPropagation()
+    await command('/panel/input', {
       kind: 'key', key: event.key, code: event.code,
       ...(event.key.length === 1 && !event.ctrlKey && !event.metaKey ? { text: event.key } : {}),
       alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey,
@@ -149,23 +191,30 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
 
   return h('div', { style: styles.root },
     h('div', { style: styles.bar },
+      ...[['back', '←', 'Voltar'], ['forward', '→', 'Avançar'], ['reload', '↻', 'Recarregar']].map(([action, icon, title]) =>
+        h('button', { key: action, style: styles.button, title, 'aria-label': title,
+          onClick: () => void command('/panel/history', { action }) }, icon)),
       h('input', {
+        onFocus: () => { editing.current = true },
+        onBlur: () => { editing.current = false },
         style: styles.address, value: address, placeholder: 'https://…',
-        onChange: (e: { target: { value: string } }) => setAddress(e.target.value),
+        onChange: (e: { target: { value: string } }) => { editing.current = true; setAddress(e.target.value) },
         onKeyDown: (e: { key: string }) => { if (e.key === 'Enter') void navigate() },
         'aria-label': 'Endereço',
       }),
       h('button', { style: styles.button, onClick: () => void navigate() }, 'Ir'),
       h('button', {
         style: { ...styles.button, ...(takeover ? { borderColor: '#51d6ac' } : {}) },
-        onClick: () => setTakeover((v) => !v),
-        title: 'Quando ligado, clique/teclado aqui pilotam a aba',
-      }, takeover ? 'Você no controle' : 'Assumir o mouse'),
+        onClick: () => void command('/panel/control', { manual: !takeover }),
+        title: 'O controle manual pausa as ferramentas do agente nesta aba',
+      }, takeover ? 'Devolver ao agente' : 'Assumir controle'),
     ),
     h('div', {
       style: styles.stage, tabIndex: 0,
       onKeyDown: (e: KeyboardEvent) => void onKeyDown(e), 'aria-label': 'Página ao vivo',
-    }, frame
+    }, state?.url === 'about:blank' && !error
+      ? h('p', null, 'Digite um endereço ou peça ao agente para abrir uma página.')
+      : frame
       ? h('img', {
           ref: imgRef, style: styles.frame,
           src: `data:image/jpeg;base64,${frame.data}`,
@@ -176,7 +225,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
         })
       : h('p', null, error ?? 'Abrindo a aba…')),
     h('div', { style: styles.status },
-      error ?? `${state?.title || 'Navegador interno'} — ${state?.url ?? ''} · sessão ${session}`,
+      takeover ? 'Controle manual · ' : 'Agente · ', commandError ?? error ?? `${state?.title || 'Navegador interno'} — ${state?.url ?? ''} · sessão ${session}`,
       frame ? ` · frame ${frame.metadata.deviceWidth}×${frame.metadata.deviceHeight}` : ''),
   )
 }

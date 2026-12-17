@@ -171,7 +171,16 @@ export class BrowserPage {
   async navigate(url: string): Promise<void> {
     if (!/^https?:\/\//u.test(url)) throw new Error('browser-interno: só URLs http(s)')
     await this.call('Page.enable')
-    await this.call('Page.navigate', { url })
+    const result = await this.call<{ errorText?: string }>('Page.navigate', { url })
+    if (result.errorText) throw new Error(result.errorText)
+  }
+
+  async history(action: string): Promise<void> {
+    if (action === 'reload') { await this.call('Page.reload'); return }
+    if (action !== 'back' && action !== 'forward') throw new Error('Ação inválida')
+    const { entries, currentIndex } = await this.call<{ entries: { id: number }[]; currentIndex: number }>('Page.getNavigationHistory')
+    const entry = entries[currentIndex + (action === 'back' ? -1 : 1)]
+    if (entry) await this.call('Page.navigateToHistoryEntry', { entryId: entry.id })
   }
 
   async snapshot(): Promise<PageSnapshot> {
@@ -274,8 +283,8 @@ export class BrowserPage {
   }
 
   /** Screenshot PNG em base64. */
-  async screenshot(): Promise<string> {
-    const result = await this.call<{ data?: string }>('Page.captureScreenshot', { format: 'png' })
+  async screenshot(format: "png" | "jpeg" = "png"): Promise<string> {
+    const result = await this.call<{ data?: string }>('Page.captureScreenshot', { format, ...(format === 'jpeg' ? { quality: 75 } : {}) })
     if (!result.data) throw new Error('browser-interno: screenshot vazio')
     return result.data
   }
@@ -283,6 +292,9 @@ export class BrowserPage {
 
 /** Navegador interno: processo Chromium + perfil persistente + abas por chave. */
 export class InternalBrowser {
+  readonly manual = new Set<string>()
+  private starting?: Promise<void>
+  private readonly opening = new Map<string, Promise<BrowserPage>>()
   private process: ChildProcess | undefined
   private cdp: CdpClient | undefined
   private readonly pages = new Map<string, BrowserPage>()
@@ -296,23 +308,34 @@ export class InternalBrowser {
 
   async start(): Promise<void> {
     if (this.cdp) return
+    this.starting ??= this.launch().finally(() => { this.starting = undefined })
+    await this.starting
+  }
+
+  private async launch(): Promise<void> {
     const executable = findExecutable(this.config)
     mkdirSync(this.config.userDataDir, { recursive: true })
     const args = [
       `--remote-debugging-port=${this.config.port}`,
       `--user-data-dir=${this.config.userDataDir}`,
-      '--no-first-run', '--no-default-browser-check',
+      '--window-size=1280,800', '--no-first-run', '--no-default-browser-check',
       ...(this.config.headless ? ['--headless=new'] : []),
       'about:blank',
     ]
     this.process = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-    const wsUrl = await this.waitForDevToolsUrl().catch((error) => { this.process = undefined; throw error })
+    const wsUrl = await this.waitForDevToolsUrl().catch((error) => { this.process?.kill(); this.process = undefined; throw error })
     const socket = new WebSocket(wsUrl)
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), { once: true })
       socket.addEventListener('error', () => reject(new Error('browser-interno: falha ao conectar no CDP')), { once: true })
     })
-    this.cdp = new CdpClient({
+    socket.addEventListener('close', () => {
+      if (this.cdp !== client) return
+      this.pages.clear()
+      this.cdp = undefined
+      client.close()
+    })
+    const client = this.cdp = new CdpClient({
       send: (m) => socket.send(m),
       onMessage: (listener) => socket.addEventListener('message', (e) => listener(String(e.data))),
       close: () => socket.close(),
@@ -327,7 +350,12 @@ export class InternalBrowser {
       const onData = (chunk: Buffer) => {
         buffer += chunk.toString()
         const match = buffer.match(/DevTools listening on (ws:\/\/\S+)/u)
-        if (match) { clearTimeout(timer); resolve(match[1]) }
+        if (match) {
+          clearTimeout(timer)
+          proc.stderr?.off('data', onData)
+          proc.stdout?.off('data', onData)
+          resolve(match[1])
+        }
       }
       proc.stderr?.on('data', onData)
       proc.stdout?.on('data', onData)
@@ -342,10 +370,24 @@ export class InternalBrowser {
     await this.start()
     const existing = this.pages.get(sessionKey)
     if (existing) return existing
+    let pending = this.opening.get(sessionKey)
+    if (!pending) {
+      pending = this.openPage(sessionKey).finally(() => this.opening.delete(sessionKey))
+      this.opening.set(sessionKey, pending)
+    }
+    return pending
+  }
+
+  private async openPage(sessionKey: string): Promise<BrowserPage> {
     const cdp = this.cdp as CdpClient
-    const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })
+    // Em headless o Chrome pode suspender a captura de abas em segundo plano.
+    // Uma janela invisível por conversa mantém cada superfície renderizável.
+    const { targetId } = await cdp.call<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow: this.config.headless })
     const { sessionId } = await cdp.call<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true })
     const page = new BrowserPage(cdp, targetId, sessionId)
+    await cdp.call('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+    }, sessionId)
     this.pages.set(sessionKey, page)
     return page
   }
@@ -358,6 +400,7 @@ export class InternalBrowser {
   }
 
   async close(): Promise<void> {
+    this.manual.clear()
     this.pages.clear()
     this.cdp?.close()
     this.cdp = undefined
@@ -460,6 +503,10 @@ export interface KeyInput {
 export function keyToCdp(input: KeyInput): Record<string, unknown>[] {
   const base = {
     key: input.key,
+    windowsVirtualKeyCode: ({
+      Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ArrowLeft: 37,
+      ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46,
+    } as Record<string, number>)[input.key] ?? (input.key.length === 1 ? input.key.toUpperCase().charCodeAt(0) : 0),
     ...(input.code ? { code: input.code } : {}),
     modifiers: input.modifiers ?? 0,
     ...(input.text ? { text: input.text, unmodifiedText: input.text } : {}),

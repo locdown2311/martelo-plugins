@@ -26,6 +26,8 @@ export const inject = ['browserUse', 'tools']
 
 export type Config = BrowserConfig & PanelConfig & { panel?: boolean }
 
+type Execution = { signal?: AbortSignal; agent?: { session?: { id?: string } } }
+
 interface ToolDefinition {
   name: string
   description: string
@@ -35,7 +37,7 @@ interface ToolDefinition {
     schema: Record<string, unknown>
     render(args: unknown, value: Record<string, unknown>): { type: 'text'; text: string }[]
   }
-  execute(args: Record<string, unknown>, exec?: { signal?: AbortSignal }): Promise<Record<string, unknown>>
+  execute(args: Record<string, unknown>, exec?: Execution): Promise<Record<string, unknown>>
 }
 
 const jsonOutput: ToolDefinition['output'] = {
@@ -61,7 +63,7 @@ interface PluginContext {
 }
 
 const sessionParam = {
-  session: { type: 'string', description: 'Chave da aba/sessão (uma por conversa). Padrão: default.' },
+  session: { type: 'string', description: 'A conversa ativa define a aba automaticamente. Usado apenas fora do agente.' },
 }
 
 export function tools(browser: InternalBrowser): ToolDefinition[] {
@@ -126,9 +128,11 @@ export function tools(browser: InternalBrowser): ToolDefinition[] {
   return defs.map((def) => ({
     ...def,
     output: jsonOutput,
-    async execute(args: Record<string, unknown>, exec?: { signal?: AbortSignal }) {
+    async execute(args: Record<string, unknown>, exec?: Execution) {
       if (exec?.signal?.aborted) throw new Error(`${def.name}: cancelado`)
-      return def.execute(args)
+      const session = exec?.agent?.session?.id ?? key(args)
+      if (browser.manual?.has(session)) throw new Error('Controle manual ativo. Aguarde o usuário devolver a aba ao agente.')
+      return def.execute({ ...args, session })
     },
   }))
 }

@@ -72,8 +72,9 @@ npm run build  # regenera lib/ a partir de src/ (lib/ vai commitado)
 - Rotação: pool consultado a cada disparo pelo adaptador próprio, testado
   contra mock OpenAI-compatível local (contas diferentes, teto, 429,
   streaming). Falta disparar dentro do dsh rodando.
-- Navegador: painel ao vivo (screencast + assumir o mouse) implementado no
-  padrão client-ui do dsh e testado sem rede. Falta abrir a aba no perfil
-  web do dsh contra Chromium real.
+- Navegador com aba por conversa, controle manual e histórico. O teste opcional
+  MARTELO_CHROME=1 usa Chrome ou Edge real com perfil temporário. Veja o
+  [guia do painel](packages/browser-interno/README.md). A interface do
+  Harness Desktop ainda precisa de validação no aplicativo.
 
 Licença MIT.

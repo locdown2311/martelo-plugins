@@ -3,6 +3,7 @@
  * slot `conversation.view`. Config: panelBase/panelToken do canal local
  * que o host (src/index.ts + src/panel.ts) sobe.
  */
+import { createElement } from 'react'
 import { BrowserPanel } from './BrowserPanel.ts'
 import { registerBrowserView } from './register.ts'
 import type { ClientConfig } from './register.ts'
@@ -21,7 +22,7 @@ export function apply(ctx: Parameters<typeof registerBrowserView>[0], config: Re
     const resolved = value && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
     return typeof resolved === 'string' && resolved ? resolved : undefined
   }
-  registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => BrowserPanel(props))
+  registerBrowserView(ctx, { panelBase: read('panelBase') ?? '', panelToken: read('panelToken') ?? '' }, (props) => createElement(BrowserPanel, { ...props, key: props.session }))
 }
 
 // Sem `export default`: o Loader descartaria name/inject (postmortem 0001).

@@ -13,7 +13,7 @@ test('config: padrões com perfil persistente; inválidos recusados', () => {
 
 test('executável: configurado vence; candidatos por sistema', () => {
   assert.equal(findExecutable({ executablePath: '/opt/edge' }), '/opt/edge')
-  assert.equal(findExecutable({}, (p) => p.includes('chromium')), executableCandidates().find((p) => p.includes('chromium')))
+  assert.equal(findExecutable({}, (p) => p.toLowerCase().includes('chromium')), executableCandidates().find((p) => p.toLowerCase().includes('chromium')))
   assert.throws(() => findExecutable({}, () => false), /nenhum Chromium/)
 })
 

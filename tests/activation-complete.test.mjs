@@ -13,7 +13,7 @@ import * as seam from '../packages/browser-use-seam/lib/index.js'
 
 const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 const browserPatch = readFileSync(new URL('../packages/browser-interno/cordis.patch.yml', import.meta.url), 'utf8')
-const rows = [...patch.matchAll(/- id: (\S+)\n\s+name: '([^']+)'/g)].map(m => ({ id: m[1], name: m[2] }))
+const rows = [...patch.matchAll(/- id: (\S+)\r?\n\s+name: '([^']+)'/g)].map(m => ({ id: m[1], name: m[2] }))
 
 // Serviço que cada row conhecida provê (super(ctx, '<nome>') / provide).
 const PROVIDES = {
