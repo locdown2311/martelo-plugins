@@ -18,6 +18,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { InternalBrowser, ScreencastFrame } from './core.ts'
+import { LivePreviews } from './preview.ts'
 import { modifiersOf } from './core.ts'
 
 export interface PanelConfig {
@@ -71,6 +72,7 @@ export interface PanelHandler {
  * auth do próprio dsh, sem porta/token próprios) ou em servidor standalone. */
 export function createPanelHandler(browser: InternalBrowser, config: PanelConfig & { requireToken?: boolean } = {}): PanelHandler {
   const token = config.panelToken ?? randomBytes(24).toString('hex')
+  const live = new LivePreviews()
   const stops = new Set<() => Promise<void>>()
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -132,6 +134,13 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
         const page = browser.peek(session)
         res.setHeader('cache-control', 'no-store')
         if (!page) return json(req, res, 200, inactive)
+        if (url.searchParams.has('after')) {
+          const next = await live.next(page, Number(url.searchParams.get('after')), config.screencastQuality)
+          if (browser.peek(session) !== page) return json(req, res, 200, inactive)
+          return json(req, res, 200, {
+            ...next, running: true, cursor: page.cursor, media: browser.recording(session), manual: browser.manual.has(session),
+          })
+        }
         const state = await page.state()
         const data = await page.screenshot('jpeg')
         return json(req, res, 200, {
@@ -154,7 +163,7 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
         })
         res.flushHeaders?.()
         const send = (event: string, value: unknown) => {
-          if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
+          if (!res.writableEnded && !(event === 'frame' && res.writableNeedDrain)) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
         }
         const page = browser.peek(session)
         if (!page) {
@@ -249,6 +258,7 @@ export function createPanelHandler(browser: InternalBrowser, config: PanelConfig
     async close() {
       for (const stop of stops) await stop().catch(() => undefined)
       stops.clear()
+      await live.close()
     },
   }
 }

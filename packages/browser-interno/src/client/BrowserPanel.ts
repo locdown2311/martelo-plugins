@@ -55,6 +55,8 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
   const [commandError, setCommandError] = useState<string | undefined>()
   const [error, setError] = useState<string | undefined>()
   const [takeover, setTakeover] = useState(false)
+  const [fps, setFps] = useState(0)
+  const decoded = useRef(0)
   const [saved, setSaved] = useState('')
   const editing = useRef(false)
   const revision = useRef(0)
@@ -65,6 +67,14 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
     const base = panelBase || '/martelo-panel'
     const query = '?session=' + encodeURIComponent(session)
     let closed = false
+    let after = 0
+    let previous = performance.now()
+    const meter = setInterval(() => {
+      const now = performance.now()
+      setFps(Math.round(decoded.current * 1000 / Math.max(1, now - previous)))
+      decoded.current = 0
+      previous = now
+    }, 1000)
     let timer: ReturnType<typeof setTimeout>
     let source: EventSource | undefined
     const controller = new AbortController()
@@ -75,25 +85,32 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
       setTakeover(next.manual)
     }
     const preview = async () => {
-      let delay = 140
+      if (closed) return
+      if (document.hidden) {
+        timer = setTimeout(preview, 500)
+        return
+      }
+      const started = performance.now()
+      let delay = 0
       const current = revision.current
       try {
-        const response = await fetch(base + '/panel/preview' + query, {
+        const response = await fetch(base + '/panel/preview' + query + '&after=' + after, {
           signal: controller.signal, headers: { 'x-martelo-panel-token': panelToken },
         })
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? 'HTTP ' + response.status)
         const next = await response.json()
         if (!closed && current === revision.current) {
-          if (!next.running) delay = 1000
+          after = next.serial ?? 0
+          delay = !next.running ? 750 : next.fallback || !next.serial ? 50 : Math.max(0, 1000 / 60 - (performance.now() - started))
           update(next)
-          setFrame(next.frame)
+          if (next.frame) setFrame(next.frame)
           setError(undefined)
         }
       } catch (e) {
         if (!closed) setError('Falha ao abrir a aba. ' + (e as Error).message)
         delay = 2500
       }
-      if (!closed) timer = setTimeout(preview, document.hidden ? 2000 : delay)
+      if (!closed) timer = setTimeout(preview, delay)
     }
     const fallback = () => {
       if (closed) return
@@ -120,6 +137,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
     }
     return () => {
       closed = true
+      clearInterval(meter)
       controller.abort()
       clearTimeout(timer)
       source?.close()
@@ -250,7 +268,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
       ? h('p', null, 'Digite um endereço ou peça ao agente para abrir uma página.')
       : frame
       ? h('img', {
-          ref: imgRef, style: styles.frame,
+          ref: imgRef, style: styles.frame, onLoad: () => { decoded.current++ },
           src: `data:image/jpeg;base64,${frame.data}`,
           alt: state?.title || 'Página do navegador interno', draggable: false,
           onClick: (e: MouseEvent) => void onClick(e),
@@ -270,7 +288,7 @@ export function BrowserPanel({ panelBase, panelToken, session = 'default' }: Bro
       media?.error || (recording ? 'Gravando · ' + media.path : 'Arquivo · ' + (saved || media?.path))),
     h('div', { style: styles.status },
       takeover ? 'Controle manual · ' : 'Agente · ', commandError ?? error ?? `${state?.title || 'Navegador interno'} — ${state?.url ?? ''} · sessão ${session}`,
-      frame ? ` · frame ${frame.metadata.deviceWidth}×${frame.metadata.deviceHeight}` : ''),
+      frame ? ` · ${fps} FPS · ${frame.metadata.deviceWidth}×${frame.metadata.deviceHeight}` : ''),
   )
 }
 

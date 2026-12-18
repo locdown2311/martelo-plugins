@@ -11,7 +11,7 @@ fork continua sincronizável com o upstream, que está em developer preview.
 | [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno com painel ao vivo: Chromium/Edge próprio, perfil persistente, aba por conversa, ferramentas `browser_*`, screencast + "assumir o mouse" | `ctx.browserUse` (costura vendorizada `@martelo/dsh-browser-use-seam`, incluída no bundle)  + `ctx.tools` + aba React no slot `conversation.view` |
 | [`@martelo/dsh-web-search`](packages/web-search) | Pesquisa sem chave via Bing RSS, DuckDuckGo HTML e SearXNG opcional | Provedor **Martelo Web** do serviço `ctx.web` |
 
-**[Novidades da versão 0.3.18 e orientações de atualização](CHANGELOG.md)**
+**[Novidades da versão 0.3.19 e orientações de atualização](CHANGELOG.md)**
 
 ## Instalar no dsh
 

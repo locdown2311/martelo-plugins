@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## 0.3.19 — 18/12/2026
+
+- O navegador interno compartilha a transmissão do Chromium por aba, descarta quadros antigos e mostra os FPS da prévia. A meta no Desktop é de 60 FPS.
+- A prévia libera a captura após 1,5 segundo sem pedidos e usa capturas JPEG individuais se a transmissão falhar.
+- A rotação de chaves permanece na versão 0.3.17, sem alterações.
+
 ## 0.3.18 — 18/12/2026
 
 - Novo [Martelo Web](packages/web-search/README.md) para o seletor oficial de pesquisa do DSH. A busca usa Bing RSS e DuckDuckGo HTML sem chave ou uma instância própria do SearXNG.

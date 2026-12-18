@@ -31,8 +31,14 @@ novas chamadas das ferramentas browser_* desta conversa, inclusive capturas.
 Ações já iniciadas podem terminar. O bloqueio continua se você fechar o painel.
 Use **Devolver ao agente** para liberar a aba.
 
-O Desktop solicita imagens JPEG em sequência. Na web, o painel recebe eventos
-SSE e passa a solicitar imagens se a transmissão falhar. O webServer do Harness
+O Desktop pede o quadro mais recente do Chromium, com meta de 60 FPS.
+O contador mostra os quadros carregados por segundo na prévia. Em páginas
+estáticas, o valor pode cair a zero. A gravação mantém sua própria cadência.
+Janelas da mesma aba compartilham a captura. Sem pedidos por 1,5 segundo,
+a prévia do Desktop libera a transmissão. Se a transmissão não iniciar, o
+painel usa capturas JPEG individuais. Na web, o painel prioriza eventos SSE.
+
+O webServer do Harness
 autentica as rotas em /martelo-panel. A configuração padrão dispensa porta e
 token adicionais.
 

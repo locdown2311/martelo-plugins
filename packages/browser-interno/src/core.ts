@@ -372,17 +372,37 @@ export class BrowserPage {
    * entregue ao ouvinte e confirmado com Page.screencastFrameAck, sem o que
    * o Chromium para de mandar frames. Retorna a função de parar.
    */
-  async startScreencast(
-    onFrame: (frame: ScreencastFrame) => void,
-    options: ScreencastOptions = {},
+  private readonly subscribers = new Set<(frame: ScreencastFrame) => void>()
+  private cast?: Promise<() => Promise<void>>
+
+  async startScreencast(onFrame: (frame: ScreencastFrame) => void, options: ScreencastOptions = {}) {
+    const listener = (frame: ScreencastFrame) => onFrame(frame)
+    this.subscribers.add(listener)
+    const cast = this.cast ??= this.openCast(options)
+    let stop: () => Promise<void>
+    try { stop = await cast }
+    catch (error) {
+      this.subscribers.delete(listener)
+      if (this.cast === cast) this.cast = undefined
+      throw error
+    }
+    return async () => {
+      if (!this.subscribers.delete(listener) || this.subscribers.size) return
+      this.cast = undefined
+      await stop()
+    }
+  }
+
+  private async openCast(
+    options: ScreencastOptions,
   ): Promise<() => Promise<void>> {
     await this.call('Page.enable')
     const off = this.cdp.on('Page.screencastFrame', (params, sessionId) => {
       if (sessionId !== this.sessionId) return
       const frame = parseScreencastFrame(params)
       if (!frame) return
-      onFrame(frame)
       void this.call('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => undefined)
+      for (const receive of this.subscribers) receive(frame)
     })
     await this.call('Page.startScreencast', {
       format: 'jpeg',
@@ -390,7 +410,7 @@ export class BrowserPage {
       maxWidth: options.maxWidth ?? 1600,
       maxHeight: options.maxHeight ?? 1200,
       everyNthFrame: options.everyNthFrame ?? 1,
-    })
+    }).catch(error => { off(); throw error })
     return async () => {
       off()
       await this.call('Page.stopScreencast').catch(() => undefined)

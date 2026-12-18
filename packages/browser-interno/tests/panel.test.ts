@@ -35,13 +35,20 @@ test('screencast: entrega frame da própria sessão e confirma com ack', async (
   const frames: unknown[] = []
   const stop = await page.startScreencast((f) => frames.push(f), { quality: 60 })
   assert.ok(sent.some((m) => m.method === 'Page.startScreencast' && m.params['quality'] === 60))
+  const other: unknown[] = []
+  const unsubscribe = await page.startScreencast(f => other.push(f))
+  assert.equal(sent.filter(m => m.method === 'Page.startScreencast').length, 1)
   // frame de outra sessão é ignorado; da própria, entregue + ack
   listener(JSON.stringify({ method: 'Page.screencastFrame', sessionId: 'OUTRA', params: { data: 'x', sessionId: 1, metadata: {} } }))
   listener(JSON.stringify({ method: 'Page.screencastFrame', sessionId: 'S1', params: { data: 'jpeg', sessionId: 9, metadata: { deviceWidth: 800, deviceHeight: 600 } } }))
   await new Promise((r) => setTimeout(r, 10))
   assert.equal(frames.length, 1)
   assert.ok(sent.some((m) => m.method === 'Page.screencastFrameAck' && m.params['sessionId'] === 9))
+  assert.deepEqual(other, frames)
+  assert.equal(sent.filter(m => m.method === 'Page.screencastFrameAck').length, 1)
   await stop()
+  assert.equal(sent.some(m => m.method === 'Page.stopScreencast'), false)
+  await unsubscribe()
   assert.ok(sent.some((m) => m.method === 'Page.stopScreencast'))
 })
 
