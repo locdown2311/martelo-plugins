@@ -15,6 +15,7 @@
  * @module @martelo/dsh-llm-key-rotation
  */
 
+import { writeVisionEvent } from './diagnostics.js'
 import { KeyRotation, ROTATABLE_CODES } from './core.js'
 
 import { RotatingOpenAiAdapter, nimRoute } from './adapter.js'
@@ -106,6 +107,7 @@ export function apply(ctx               , config        )              {
       rotation,
       routes,
       logger: ctx.logger,
+      onVisionEvent: writeVisionEvent,
       resolveAttachments: () => ctx.get?.('attachments'),
       resolveCredential: async (ref) => {
         current.set(providers.find((p) => config.routes[p].keys.some((k) => k.ref === ref)) ?? '', ref)

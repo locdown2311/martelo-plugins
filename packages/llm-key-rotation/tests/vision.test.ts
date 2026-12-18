@@ -4,6 +4,8 @@ import { RotatingOpenAiAdapter, nimRoute } from '../src/adapter.ts'
 import type { GenerateOptionsLike } from '../src/adapter.ts'
 import { KeyRotation } from '../src/core.ts'
 
+import type { VisionEvent } from '../src/diagnostics.ts'
+const inkling = 'thinkingmachines/inkling-2-mini'
 const main = 'meta/llama-3.3-70b-instruct'
 const superVL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
 const kimi = 'moonshotai/kimi-k3.1-pro'
@@ -21,11 +23,12 @@ function answer(content: string) {
 }
 function fixture(visual: (model: string) => Response, allowTextFallback = true) {
   const requests: any[] = []
+  const events: VisionEvent[] = []
   const rotation = new KeyRotation({routes:{nim:{keys:[{ref:'KEY_A'},{ref:'KEY_B'}]}}})
-  const route = nimRoute([main,superVL,kimi].map(id=>({id,contextWindow:8192})))
+  const route = nimRoute([main,superVL,kimi,inkling].map(id=>({id,contextWindow:8192})))
   route.vision = { models: [superVL, kimi], allowTextFallback }
   const adapter = new RotatingOpenAiAdapter({
-    rotation, routes: { nim:route }, resolveCredential: async ref => ref,
+    onVisionEvent: event => events.push(event), rotation, routes: { nim:route }, resolveCredential: async ref => ref,
     resolveAttachments: () => ({async readImageRequest(ref) {
       return {mediaType:'image/png',data:Buffer.from(ref.attachmentId === 'different' ? 'xyz' : 'abc')}
     }}),
@@ -40,7 +43,7 @@ function fixture(visual: (model: string) => Response, allowTextFallback = true) 
     for await (const chunk of adapter.stream(input)) if (chunk.type === 'text-delta') text += chunk.text
     return text
   }
-  return {run,requests,rotation,adapter}
+  return {run,requests,rotation,adapter,events,route}
 }
 
 test('visão isolada, resultado de ferramenta preservado, cache por bytes e medidor', async () => {
@@ -127,7 +130,98 @@ test('cancelamento durante a espera não dispara segundo modelo nem conversa', a
 test('mesmo modelo visual como principal não entra em recursão',async()=>{
   const {run,requests} = fixture(()=>answer('texto'))
   await run({...options,model:superVL})
-  assert.deepEqual(requests.map(r=>r.model),[superVL,superVL])
+  assert.deepEqual(requests.map(r=>r.model),[superVL])
   assert.match(JSON.stringify(requests[0]),/image_url/)
+  assert.equal(requests[0].tools.length,1)
+})
+
+const native = { ...options, model: inkling }
+const down = () => new Response('content safety screening is temporarily unavailable. privado', {status:503})
+
+test('Inkling 2 Mini recebe o anexo original e não usa leitor auxiliar', async () => {
+  const {run,requests,events,adapter} = fixture(()=>answer('vi'))
+  assert.match(String((await adapter.resolveModel('nim',inkling)).description),/Visão nativa/)
+  assert.equal(await run({...native,messages:[{role:'user',content:[image]}]}),'vi')
+  assert.equal(requests.length,1)
+  assert.equal(requests[0].model,inkling)
+  assert.match(JSON.stringify(requests[0]),/image_url/)
+  assert.deepEqual(events.map(e=>e.etapa),['nativa'])
+  assert.equal(events[0].modelo,inkling)
+})
+
+test('503 nativo isola leitura, reutiliza cache e envia só descrição ao principal',async()=>{
+  let i=0
+  const {run,requests,events} = fixture(m=>m===superVL ? answer('leitura') : ++i%2 ? down() : answer('final'))
+  assert.equal(await run(native),'final')
+  assert.deepEqual(requests.map(r=>r.model),[inkling,superVL,inkling])
+  assert.match(JSON.stringify(requests[0]),/image_url/)
+  assert.doesNotMatch(JSON.stringify(requests[1]),/privado|tools/)
+  assert.doesNotMatch(JSON.stringify(requests[2]),/image_url/)
+  assert.match(JSON.stringify(requests[2]),/leitura/)
+  assert.deepEqual(events.map(e=>e.etapa),['nativa','auxiliar','texto'])
+  assert.equal(events[0].http,503)
+  assert.equal(events[0].resultado,'triagem indisponível')
+  assert.ok(events.every(e=>e.id===events[0].id && e.ms>=0))
+  assert.doesNotMatch(JSON.stringify(events),/privado|leitura|base64|KEY_A|YWJj/)
+  await run(native)
+  assert.equal(events[4].etapa,'cache')
+  assert.equal(events[4].modelo,superVL)
+})
+
+test('422 nativo não encaminha a outro modelo e respeita modo estrito',async()=>{
+  const reject = ()=>new Response('input rejected by content safety screening',{status:422})
+  let calls=0
+  const {run,requests,events} = fixture(()=>++calls===1?reject():answer('texto'))
+  await run(native)
+  assert.deepEqual(requests.map(r=>r.model),[inkling,inkling])
   assert.doesNotMatch(JSON.stringify(requests[1]),/image_url/)
+  assert.deepEqual(events.map(e=>e.etapa),['nativa','texto'])
+  assert.equal(events[0].http,422)
+  const strict=fixture(reject,false)
+  await assert.rejects(strict.run(native),/screening/)
+  assert.equal(strict.requests.length,1)
+})
+
+test('503 depois de um delta não duplica a resposta',async()=>{
+  const {run,requests}=fixture(()=>new Response('data: {"choices":[{"delta":{"content":"parcial"}}]}\n\ndata: {"error":{"code":503,"message":"indisponível"}}\n\n'))
+  await assert.rejects(run(native),/indisponível/)
+  assert.equal(requests.length,1)
+})
+
+test('503 com Retry-After longo suspende os leitores e distingue continuação textual',async()=>{
+  let calls=0
+  const {run,events,requests}=fixture(()=>++calls===1?new Response('unavailable',{status:503,headers:{'retry-after':'60'}}):answer('texto'))
+  await run(native)
+  assert.deepEqual(requests.map(r=>r.model),[inkling,inkling])
+  assert.deepEqual(events.map(e=>e.etapa),['nativa','espera','texto'])
+  assert.match(events[2].resultado,/0\/1/)
+})
+
+test('diagnóstico pode ser desativado',async()=>{
+  const {run,events,route}=fixture(()=>answer('ok'))
+  route.vision!.diagnostics=false
+  await run(native)
+  assert.equal(events.length,0)
+})
+
+test('arquivo de diagnósticos contém metadados e mantém apenas uma cópia anterior', async () => {
+  const { writeVisionEvent } = await import('../src/diagnostics.ts')
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(join(tmpdir(), 'martelo-vision-'))
+  try {
+    const path = join(dir,'visao.log')
+    const event: VisionEvent = { id:'1234', etapa:'nativa', modelo:inkling, ms:18, resultado:'erro HTTP', http:503 }
+    writeVisionEvent(event,dir)
+    const {data,...saved}=JSON.parse(readFileSync(path,'utf8'))
+    assert.ok(Date.parse(data))
+    assert.deepEqual(saved,event)
+    for(const char of ['a','b']){
+      writeFileSync(path,char.repeat(512*1024))
+      writeVisionEvent(event,dir)
+      assert.equal(readFileSync(path+'.1','utf8')[0],char)
+      assert.equal(JSON.parse(readFileSync(path,'utf8')).modelo,inkling)
+    }
+  } finally { rmSync(dir,{recursive:true,force:true}) }
 })

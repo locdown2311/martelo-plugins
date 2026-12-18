@@ -140,12 +140,21 @@ test('Chrome real expira sem reabrir na leitura passiva e reinicia no próximo u
     const preview = async () => (await fetch('http://127.0.0.1:' + panel.port + '/panel/preview?session=A', {
       headers: { 'x-martelo-panel-token': panel.token },
     })).json()
-    assert.equal((await preview()).running, true)
+    // A renderização do primeiro JPEG pode levar mais que os 600 ms
+    // do teste. Inicie o intervalo de inatividade após essa primeira leitura.
+    await browser.during('A', async () => {
+      const initial = await preview()
+      assert.equal(initial.running, true, initial.error)
+    })
     for (let i = 0; i < 30 && browser.peek('A'); i++) {
       await new Promise(resolve => setTimeout(resolve, 80))
       await preview()
     }
     assert.equal(browser.peek('A'), undefined)
+    // closePage remove a aba antes de o CDP confirmar o fechamento.
+    for (let i = 0; i < 50 && browser.running; i++) {
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
     await browser.stopping
     assert.ok(child.exitCode !== null || child.signalCode !== null)
     assert.equal((await preview()).running, false)

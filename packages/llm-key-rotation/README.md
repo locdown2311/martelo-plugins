@@ -3,9 +3,11 @@
 Rotação de chaves de API por folga para o DeepSeek Harness, portada do
 llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
 
-## Visão auxiliar no NIM
+## Visão nativa e auxiliar no NIM
 
-O bundle inclui a configuração abaixo em `routes.nim.adapter`. Em perfis personalizados, inclua também os dois identificadores na lista geral `adapter.models`. Remova o bloco `vision` para usar a visão nativa do modelo principal.
+Se o modelo principal aceita imagens, ele recebe o anexo diretamente com a conversa. O Martelo só tenta a leitura isolada após um 503 antes de qualquer saída. Se a resposta já começou, a falha é propagada para evitar repetir ações. Quando a triagem rejeita a entrada com 422, o plugin não envia a imagem a outro modelo. A continuação sem imagem depende de `allowTextFallback`.
+
+O bundle inclui a configuração abaixo em `routes.nim.adapter`. Em perfis personalizados, inclua também os dois identificadores na lista geral `adapter.models`. Remova o bloco `vision` para desativar os leitores auxiliares e seus diagnósticos.
 
 ```yaml
 vision:
@@ -13,15 +15,22 @@ vision:
     - nvidia/nemotron-3.5-super-vl-120b-a12b
     - moonshotai/kimi-k3.1-pro
   allowTextFallback: true
+  diagnostics: true
 ```
 
-A rota aceita imagens mesmo quando o modelo principal só lê texto. Cada imagem estática que o DSH fornece como anexo de usuário ou resultado de ferramenta vai ao leitor com uma instrução fixa de descrição e transcrição. O leitor não recebe o histórico, ferramentas ou a pergunta original. O modelo principal recebe a descrição junto ao histórico. Para detalhes finos ou coordenadas exatas, a descrição pode ser insuficiente. Salvar uma captura no navegador não envia o arquivo. Para analisá-la, anexe a imagem ou use a ferramenta de leitura de imagens do DSH.
+A rota aceita imagens mesmo quando o modelo principal só lê texto. Na leitura auxiliar, cada imagem estática que o DSH fornece como anexo de usuário ou resultado de ferramenta vai ao leitor com uma instrução fixa de descrição e transcrição. O leitor não recebe o histórico, ferramentas ou a pergunta original. O modelo principal recebe a descrição junto ao histórico. Para detalhes finos ou coordenadas exatas, a descrição pode ser insuficiente. Salvar uma captura no navegador não envia o arquivo. Para analisá-la, anexe a imagem ou use a ferramenta de leitura de imagens do DSH.
 
-A leitura usa o orçamento de segundo plano da mesma rota e aparece no medidor. O cache guarda até 128 descrições em memória por 30 minutos, por hash da imagem e configuração de leitores. Reiniciar o plugin limpa o cache. O plugin não grava imagens ou descrições adicionais em disco.
+A leitura auxiliar usa o orçamento de segundo plano da mesma rota e aparece no medidor. O cache guarda até 128 descrições em memória por 30 minutos, por hash da imagem e configuração de leitores. Reiniciar o plugin limpa o cache. O plugin não grava imagens ou descrições adicionais em disco.
 
 A lista aceita de um a quatro leitores visuais da rota, em ordem. Com um único leitor, há uma segunda tentativa em falhas temporárias. A espera cresce de um a oito segundos e respeita `Retry-After`. Se o servidor pedir mais de dez segundos, o turno não tenta outro leitor. Quando a última falha é 503, novas leituras ficam suspensas por pelo menos 30 segundos ou pelo prazo maior do servidor. A suspensão só afeta a visão. Um 422 de triagem interrompe as tentativas para aquela imagem.
 
 Com `allowTextFallback: true`, o agente recebe um aviso de imagem indisponível quando a triagem rejeita a imagem ou os leitores falham temporariamente. Use `false` para interromper o turno. Uma indisponibilidade da API de texto também pode impedir a resposta final.
+
+## Diagnósticos
+
+No Windows, abra `%USERPROFILE%\Martelo\Diagnosticos\visao.log`. O arquivo é criado no primeiro evento de visão. Para desativar a gravação, configure `diagnostics: false` em `routes.nim.adapter.vision`. O arquivo gira ao atingir 512 KiB, com uma cópia anterior em `visao.log.1`.
+
+Cada linha JSON indica horário UTC, identificador aleatório da chamada, etapa, modelo, duração em milissegundos, resultado e código HTTP quando disponível em uma falha. Agrupe as linhas pelo campo `id`. A etapa `nativa` corresponde à requisição principal com a imagem. Uma resposta recebida confirma a conclusão da chamada, sem garantir a precisão da interpretação. As etapas `auxiliar`, `cache` e `espera` indicam leitura isolada, reaproveitamento ou suspensão temporária. Na etapa `texto`, a contagem 0/1 indica que a resposta prosseguiu sem descrição da imagem. O tempo inclui a espera da rota e a recepção da resposta. Não são gravados pixels, mensagens, descrições, chaves ou identificadores da conversa.
 
 ## Recuperação de imagens no NIM sem leitor auxiliar
 

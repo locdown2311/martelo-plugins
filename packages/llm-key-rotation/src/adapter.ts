@@ -16,7 +16,10 @@
 import { capabilities, describe, reasoningParams } from './capabilities.ts'
 import { VisionReader, visionPrompt } from './vision.ts'
 import type { VisionConfig, VisionResult } from './vision.ts'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as pause } from 'node:timers/promises'
+import { visionFailure } from './diagnostics.ts'
+import type { VisionEvent } from './diagnostics.ts'
 import { KeyRotation } from './core.ts'
 
 export interface AdapterModelConfig {
@@ -301,7 +304,7 @@ export async function* parseSseStream(
       if (parsed.error?.message) {
         // A NVIDIA também pode sinalizar erro de parâmetros dentro de um SSE HTTP 200.
         const invalid = parsed.error.code === 400 || parsed.error.type === 'invalid_request_error'
-        throw new AdapterError(parsed.error.message, invalid ? 'INVALID_REQUEST' : 'PROVIDER_ERROR', invalid ? 400 : undefined)
+        throw new AdapterError(parsed.error.message, invalid ? 'INVALID_REQUEST' : 'PROVIDER_ERROR', invalid ? 400 : parsed.error.code === 503 ? 503 : undefined)
       }
       if (parsed.usage) {
         usage = {
@@ -358,6 +361,7 @@ export async function* parseSseStream(
 }
 
 export interface AdapterDeps {
+  onVisionEvent?: (event: VisionEvent) => void
   rotation: KeyRotation
   routes: Record<string, AdapterRouteConfig>
   resolveAttachments?: () => AttachmentStore | undefined
@@ -506,7 +510,7 @@ export class RotatingOpenAiAdapter {
     const info = describe(profile(route, id))
     if (!route?.vision) return info
     return { ...info, inputModalities: ['text', 'image'],
-      description: 'Imagens por descrição auxiliar via ' + route.vision.models[0] +
+      description: (profile(route, id).vision ? 'Visão nativa. Reserva em caso de 503 via ' : 'Imagens por descrição auxiliar via ') + route.vision.models[0] +
         (profile(route, id).tools ? '' : '. Sem chamadas de ferramentas') }
   }
 
@@ -590,9 +594,49 @@ export class RotatingOpenAiAdapter {
       ? this.prepareImages(options) : { prepared: options, occurrences: new Map<BlockLike, string>() }
     const images = await this.requestImages(prepared, route)
     options.signal?.throwIfAborted()
-    if (!route.vision || !images.size) {
+    if (!images.size || !route.vision) {
       yield* this.send(prepared, route, images, occurrences)
       return
+    }
+
+    const id = randomUUID().slice(0, 8)
+    const report = (event: Omit<VisionEvent, 'id'>) => {
+      if (route.vision?.diagnostics === false) return
+      try {
+        this.deps.onVisionEvent?.({ id, ...event })
+      } catch {
+        this.deps.logger?.warn?.('Martelo: não foi possível gravar visao.log')
+      }
+    }
+    if (profile(route, options.model).vision) {
+      let emitted = false
+      let textOnly = false
+      let started = Date.now()
+      const nativeEvent = (result: { resultado: string; http?: number }) => report({
+        etapa: textOnly ? 'texto' : 'nativa', modelo: options.model, ms: Date.now() - started, ...result,
+      })
+      try {
+        for await (const chunk of this.send(prepared, route, images, occurrences, false, () => {
+          nativeEvent({ resultado: 'entrada rejeitada pela triagem', http: 422 })
+          textOnly = true
+          started = Date.now()
+        })) {
+          emitted = true
+          if (chunk.type === 'finish') nativeEvent({ resultado: textOnly ? 'resposta sem imagem' : 'resposta recebida' })
+          yield chunk
+        }
+        return
+      } catch (error) {
+        nativeEvent(visionFailure(error))
+        // Só trocar de estratégia antes de qualquer saída, inclusive chamadas de ferramentas.
+        if (emitted || textOnly || !(error instanceof AdapterError) || error.status !== 503) throw error
+        options.signal?.throwIfAborted()
+        const wait = error.providerRetryAfterMs ?? 0
+        if (wait > 10000) {
+          if (route.vision.allowTextFallback === false) throw error
+          this.reader.suspend(options.provider, wait)
+        } else if (wait > 0) await pause(wait, undefined, { signal: options.signal })
+      }
     }
 
     const descriptions = new Map<BlockLike, string>()
@@ -612,7 +656,7 @@ export class RotatingOpenAiAdapter {
             if (chunk.type === 'text-delta') answer += chunk.text
           }
           return answer
-        }, options.signal)
+        }, options.signal, report)
         seen.set(url, result)
         if (result.kind !== 'description') this.deps.logger?.warn?.('Visão auxiliar NIM: ' + result.text.trim())
       }
@@ -624,7 +668,19 @@ export class RotatingOpenAiAdapter {
       ...message, content: message.content.map(block => descriptions.has(block)
         ? { type: 'text', text: descriptions.get(block) } : block),
     }))
-    yield* this.send({ ...prepared, messages }, route, new Map(), new Map())
+    const started = Date.now()
+    const final = { etapa: 'texto' as const, modelo: options.model }
+    const count = [...seen.values()].filter(v => v.kind === 'description').length
+    try {
+      for await (const chunk of this.send({ ...prepared, messages }, route, new Map(), new Map())) {
+        if (chunk.type === 'finish') report({ ...final, ms: Date.now() - started,
+          resultado: 'descrições disponíveis ' + count + '/' + seen.size })
+        yield chunk
+      }
+    } catch (error) {
+      report({ ...final, ms: Date.now() - started, ...visionFailure(error) })
+      throw error
+    }
   }
 
   private rememberOmitted(key: string) {
@@ -633,7 +689,7 @@ export class RotatingOpenAiAdapter {
   }
 
   private async *send(options: GenerateOptionsLike, route: AdapterRouteConfig,
-    images: Map<BlockLike, string>, occurrences: Map<BlockLike, string>, auxiliary = false): AsyncIterable<StreamChunkLike> {
+    images: Map<BlockLike, string>, occurrences: Map<BlockLike, string>, auxiliary = false, onTextRetry?: () => void): AsyncIterable<StreamChunkLike> {
     const fetchImpl = this.deps.fetchImpl ?? fetch
     const nim = route.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL
     let body = JSON.stringify(toWireBody(options, route, images))
@@ -678,7 +734,7 @@ export class RotatingOpenAiAdapter {
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => '')
         if (nim && response.status === 422 && /input rejected by content safety screening/iu.test(text)) {
-          if (auxiliary) throw new AdapterError('NIM: input rejected by content safety screening', 'INVALID_REQUEST', 422)
+          if (auxiliary || (occurrences.size && route.vision?.allowTextFallback === false)) throw new AdapterError('NIM: input rejected by content safety screening', 'INVALID_REQUEST', 422)
           if (!recovery && occurrences.size) {
             options.signal?.throwIfAborted()
             if (!this.deps.rotation.reserveRetry(options.provider, ref)) {
@@ -689,6 +745,7 @@ export class RotatingOpenAiAdapter {
             const messages = options.messages.map(message => ({
               ...message, content: message.content.map(block => occurrences.has(block) ? omittedImage() : block),
             }))
+            onTextRetry?.()
             recovery = [...occurrences.values()]
             body = JSON.stringify(toWireBody({ ...options, messages }, route))
             retryRef = ref

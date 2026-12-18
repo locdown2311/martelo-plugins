@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## [0.3.16](https://github.com/locdown2311/martelo-plugins/compare/v0.3.15...v0.3.16) — 18/12/2026
+
+- Modelos com visão nativa, inclusive Inkling 2 Mini, recebem a imagem diretamente. Se o NIM retornar 503 antes de produzir saída, o Martelo tenta leitura isolada na ordem configurada. Os modelos de texto continuam usando leitores auxiliares.
+- O arquivo `~/Martelo/Diagnosticos/visao.log` registra modelo, etapa, tempo e resultado sem salvar o conteúdo da conversa. Veja o [guia de diagnóstico](packages/llm-key-rotation/README.md).
+- A rejeição 422 por triagem nunca encaminha a imagem a outro leitor. A opção `allowTextFallback` também controla a continuação textual após rejeição nativa.
+
 ## 0.3.15 — 18/12/2026
 
 - Visão auxiliar habilitada no bundle NIM. Cada imagem vai em uma chamada separada ao Nemotron Super VL, com Kimi como segunda opção em falhas temporárias. O modelo principal recebe a descrição textual.

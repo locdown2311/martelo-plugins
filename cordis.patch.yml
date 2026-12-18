@@ -17,6 +17,7 @@
                   - nvidia/nemotron-3.5-super-vl-120b-a12b
                   - moonshotai/kimi-k3.1-pro
                 allowTextFallback: true
+                diagnostics: true
               models:
                 - { id: meta/llama-3.3-70b-instruct }
                 - { id: qwen/qwen4-35b-a3b }
