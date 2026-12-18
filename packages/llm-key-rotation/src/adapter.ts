@@ -16,6 +16,8 @@
 import { capabilities, describe, reasoningParams } from './capabilities.ts'
 import { VisionReader, visionPrompt } from './vision.ts'
 import type { VisionConfig, VisionResult } from './vision.ts'
+import { cacheEvent, normalizeUsage } from './usage.ts'
+import type { CacheEvent, TokenUsage, WireUsage } from './usage.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { visionFailure } from './diagnostics.ts'
@@ -30,6 +32,7 @@ export interface AdapterModelConfig {
 }
 
 export interface AdapterRouteConfig {
+  cacheDiagnostics?: boolean
   vision?: VisionConfig
   /** Nome de exibição da rota (padrão: a chave da rota). */
   displayName?: string
@@ -98,7 +101,7 @@ export type StreamChunkLike =
   | { type: 'reasoning-delta'; index: number; text: string }
   | { type: 'tool-call-delta'; index: number; id: string; name?: string; argumentsDelta: string }
   | { type: 'block-end'; index: number; block: BlockLike }
-  | { type: 'usage'; usage: { inputTokens: number; outputTokens: number; totalTokens?: number; reasoningTokens?: number } }
+  | { type: 'usage'; usage: TokenUsage }
   | { type: 'finish'; reason: { kind: string; failure?: { message: string; code: string; status?: number; providerRetryAfterMs?: number } } }
 
 export class AdapterError extends Error {
@@ -297,7 +300,7 @@ export async function* parseSseStream(
       if (data === '[DONE]') continue
       let parsed: {
         choices?: { delta?: WireDelta; finish_reason?: string | null }[]
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } }
+        usage?: WireUsage
         error?: { message?: string; code?: number; type?: string }
       }
       try { parsed = JSON.parse(data) } catch { continue }
@@ -306,18 +309,7 @@ export async function* parseSseStream(
         const invalid = parsed.error.code === 400 || parsed.error.type === 'invalid_request_error'
         throw new AdapterError(parsed.error.message, invalid ? 'INVALID_REQUEST' : 'PROVIDER_ERROR', invalid ? 400 : parsed.error.code === 503 ? 503 : undefined)
       }
-      if (parsed.usage) {
-        usage = {
-          type: 'usage',
-          usage: {
-            inputTokens: parsed.usage.prompt_tokens ?? 0,
-            outputTokens: parsed.usage.completion_tokens ?? 0,
-            ...(parsed.usage.total_tokens !== undefined ? { totalTokens: parsed.usage.total_tokens } : {}),
-            ...(parsed.usage.completion_tokens_details?.reasoning_tokens !== undefined
-              ? { reasoningTokens: parsed.usage.completion_tokens_details.reasoning_tokens } : {}),
-          },
-        }
-      }
+      if (parsed.usage) usage = { type: 'usage', usage: normalizeUsage(parsed.usage) }
       const choice = parsed.choices?.[0]
       if (!choice) continue
       const delta = choice.delta ?? {}
@@ -361,6 +353,7 @@ export async function* parseSseStream(
 }
 
 export interface AdapterDeps {
+  onCacheEvent?: (event: CacheEvent) => void
   onVisionEvent?: (event: VisionEvent) => void
   rotation: KeyRotation
   routes: Record<string, AdapterRouteConfig>
@@ -779,10 +772,22 @@ export class RotatingOpenAiAdapter {
       }
       // Sucesso: streaming íntegro. Erro no meio do stream sobe (já houve
       // saída; trocar de chave duplicaria). Usage alimenta o medidor.
+      let measured: TokenUsage | undefined
       let tokens = 0
       try {
         for await (const chunk of parseSseStream(response.body as AsyncIterable<Uint8Array>, options.signal)) {
-          if (chunk.type === 'usage') tokens = chunk.usage.totalTokens ?? chunk.usage.inputTokens + chunk.usage.outputTokens
+          if (chunk.type === 'usage') {
+            measured = chunk.usage
+            tokens = measured.totalTokens ?? measured.inputTokens + measured.outputTokens
+              + (measured.cacheReadTokens ?? 0) + (measured.cacheWriteTokens ?? 0)
+          }
+          if (chunk.type === 'finish' && nim && route.cacheDiagnostics !== false) {
+            try {
+              this.deps.onCacheEvent?.(cacheEvent(options.model, auxiliary, measured))
+            } catch {
+              this.deps.logger?.warn?.('Martelo: não foi possível gravar cache.log')
+            }
+          }
           if (chunk.type === 'finish' && recovery) {
             for (const key of recovery) this.rememberOmitted(key)
           }

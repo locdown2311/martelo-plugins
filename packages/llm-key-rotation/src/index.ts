@@ -15,7 +15,7 @@
  * @module @martelo/dsh-llm-key-rotation
  */
 
-import { writeVisionEvent } from './diagnostics.ts'
+import { writeCacheEvent, writeVisionEvent } from './diagnostics.ts'
 import { KeyRotation, ROTATABLE_CODES } from './core.ts'
 import type { RotationConfig, RouteConfig } from './core.ts'
 import { RotatingOpenAiAdapter, nimRoute } from './adapter.ts'
@@ -29,7 +29,7 @@ export const inject = ['llm']
 
 export interface PluginRouteConfig extends RouteConfig {
   /** Adaptador próprio nesta rota; 'nim' = baseURL da NVIDIA, só modelos. */
-  adapter?: AdapterRouteConfig | { nim: true; vision?: AdapterRouteConfig['vision']; models: AdapterRouteConfig['models']; displayName?: string }
+  adapter?: AdapterRouteConfig | { nim: true; cacheDiagnostics?: boolean; vision?: AdapterRouteConfig['vision']; models: AdapterRouteConfig['models']; displayName?: string }
 }
 
 export interface Config extends Omit<RotationConfig, 'routes'> {
@@ -58,7 +58,7 @@ function adapterRoutes(config: Config): Record<string, AdapterRouteConfig> {
   for (const [route, routeConfig] of Object.entries(config.routes)) {
     if (!routeConfig.adapter) continue
     routes[route] = 'nim' in routeConfig.adapter && routeConfig.adapter.nim
-      ? { ...nimRoute(routeConfig.adapter.models), vision: routeConfig.adapter.vision, ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
+      ? { ...nimRoute(routeConfig.adapter.models), vision: routeConfig.adapter.vision, cacheDiagnostics: routeConfig.adapter.cacheDiagnostics, ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
       : routeConfig.adapter as AdapterRouteConfig
   }
   return routes
@@ -108,6 +108,7 @@ export function apply(ctx: PluginContext, config: Config): KeyRotation {
       routes,
       logger: ctx.logger,
       onVisionEvent: writeVisionEvent,
+      onCacheEvent: writeCacheEvent,
       resolveAttachments: () => ctx.get?.('attachments'),
       resolveCredential: async (ref) => {
         current.set(providers.find((p) => config.routes[p].keys.some((k) => k.ref === ref)) ?? '', ref)

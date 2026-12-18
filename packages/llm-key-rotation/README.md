@@ -3,6 +3,14 @@
 Rotação de chaves de API por folga para o DeepSeek Harness, portada do
 llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
 
+## Cache de tokens no NIM
+
+O DSH recebe os contadores de leitura e gravação que a API fornece. Por exemplo, se a API indicar 800 tokens reutilizados em 1.000 tokens de entrada, o plugin informa 800 em leitura e 200 em entrada sem cache. O percentual é 80%. O plugin não ativa o cache do servidor. O cache local de descrições de imagens é independente.
+
+No Windows, abra `%USERPROFILE%\Martelo\Diagnosticos\cache.log` após a primeira resposta da rota NIM. Cada linha JSON indica horário UTC, modelo, etapa principal ou auxiliar, entrada total, leitura, gravação e percentual de acertos. O valor `null` em leitura indica que faltou uma contagem válida. Zero indica que a API informou zero. Se o DSH não receber todas as métricas, a interface pode não mostrar o percentual agregado.
+
+O arquivo gira ao atingir 512 KiB e mantém uma cópia anterior. Para desativar a gravação, use `cacheDiagnostics: false` em `routes.nim.adapter`. O diagnóstico não inclui chaves, mensagens ou identificadores da conversa.
+
 ## Visão nativa e auxiliar no NIM
 
 Se o modelo principal aceita imagens, ele recebe o anexo diretamente com a conversa. O Martelo só tenta a leitura isolada após um 503 antes de qualquer saída. Se a resposta já começou, a falha é propagada para evitar repetir ações. Quando a triagem rejeita a entrada com 422, o plugin não envia a imagem a outro modelo. A continuação sem imagem depende de `allowTextFallback`.

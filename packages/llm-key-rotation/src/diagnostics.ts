@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
+import type { CacheEvent } from './usage.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,8 +14,16 @@ export interface VisionEvent {
 
 // Só metadados. Nunca incluir corpo HTTP, anexos, identificadores de sessão ou chaves.
 export function writeVisionEvent(event: VisionEvent, directory = join(homedir(), 'Martelo', 'Diagnosticos')) {
+  writeEvent('visao.log', event, directory)
+}
+
+export function writeCacheEvent(event: CacheEvent, directory = join(homedir(), 'Martelo', 'Diagnosticos')) {
+  writeEvent('cache.log', event, directory)
+}
+
+function writeEvent(file: string, event: VisionEvent | CacheEvent, directory: string) {
   mkdirSync(directory, { recursive: true })
-  const path = join(directory, 'visao.log')
+  const path = join(directory, file)
   if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) >= 512 * 1024) {
     renameSync(path, path + '.1')
   }

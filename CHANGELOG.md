@@ -1,5 +1,10 @@
 # Histórico de versões
 
+## [0.3.17](https://github.com/locdown2311/martelo-plugins/compare/v0.3.16...v0.3.17) — 18/12/2026
+
+- O adaptador informa ao DSH as leituras e gravações de cache que a API reporta, sem duplicar tokens de entrada. A rotação de chaves permanece inalterada.
+- O [diagnóstico de cache](packages/llm-key-rotation/README.md) separa métricas ausentes de zero acertos e identifica o modelo de cada requisição.
+
 ## [0.3.16](https://github.com/locdown2311/martelo-plugins/compare/v0.3.15...v0.3.16) — 18/12/2026
 
 - Modelos com visão nativa, inclusive Inkling 2 Mini, recebem a imagem diretamente. Se o NIM retornar 503 antes de produzir saída, o Martelo tenta leitura isolada na ordem configurada. Os modelos de texto continuam usando leitores auxiliares.
