@@ -18,7 +18,7 @@
   "main": "lib/index.js",
   "name": "@martelo/dsh-llm-key-rotation",
   "type": "module",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "dsh": {
     "bundle": {
       "patch": [

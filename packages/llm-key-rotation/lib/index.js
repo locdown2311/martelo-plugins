@@ -57,7 +57,7 @@ function adapterRoutes(config        )                                     {
   for (const [route, routeConfig] of Object.entries(config.routes)) {
     if (!routeConfig.adapter) continue
     routes[route] = 'nim' in routeConfig.adapter && routeConfig.adapter.nim
-      ? { ...nimRoute(routeConfig.adapter.models), ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
+      ? { ...nimRoute(routeConfig.adapter.models), vision: routeConfig.adapter.vision, ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
       : routeConfig.adapter
   }
   return routes

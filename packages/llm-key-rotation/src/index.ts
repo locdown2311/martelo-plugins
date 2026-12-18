@@ -28,7 +28,7 @@ export const inject = ['llm']
 
 export interface PluginRouteConfig extends RouteConfig {
   /** Adaptador próprio nesta rota; 'nim' = baseURL da NVIDIA, só modelos. */
-  adapter?: AdapterRouteConfig | { nim: true; models: AdapterRouteConfig['models']; displayName?: string }
+  adapter?: AdapterRouteConfig | { nim: true; vision?: AdapterRouteConfig['vision']; models: AdapterRouteConfig['models']; displayName?: string }
 }
 
 export interface Config extends Omit<RotationConfig, 'routes'> {
@@ -57,7 +57,7 @@ function adapterRoutes(config: Config): Record<string, AdapterRouteConfig> {
   for (const [route, routeConfig] of Object.entries(config.routes)) {
     if (!routeConfig.adapter) continue
     routes[route] = 'nim' in routeConfig.adapter && routeConfig.adapter.nim
-      ? { ...nimRoute(routeConfig.adapter.models), ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
+      ? { ...nimRoute(routeConfig.adapter.models), vision: routeConfig.adapter.vision, ...(routeConfig.adapter.displayName ? { displayName: routeConfig.adapter.displayName } : {}) }
       : routeConfig.adapter as AdapterRouteConfig
   }
   return routes

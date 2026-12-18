@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## 0.3.15 — 18/12/2026
+
+- Visão auxiliar habilitada no bundle NIM. Cada imagem vai em uma chamada separada ao Nemotron Super VL, com Kimi como segunda opção em falhas temporárias. O modelo principal recebe a descrição textual.
+- O cache em memória evita pagar novamente pela mesma leitura durante 30 minutos. Uma rejeição explícita por triagem não aciona outro leitor.
+- Em configurações personalizadas, confira o bloco `adapter.vision` no [guia do plugin](packages/llm-key-rotation/README.md).
+
 ## [0.3.14](https://github.com/locdown2311/martelo-plugins/compare/v0.3.13...v0.3.14) — 17/12/2026
 
 - O plugin Navegador interno recolhe a barra de abas da conversa após três segundos sem uso. Passe o mouse sobre a marca azul ou use Tab para revelar Chat, Trajetória e Navegador.

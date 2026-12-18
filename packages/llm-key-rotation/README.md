@@ -3,7 +3,27 @@
 Rotação de chaves de API por folga para o DeepSeek Harness, portada do
 llama-studio (PR #249: `src/nim.rs` + medidor `apiUse2`).
 
-## Recuperação de imagens no NIM
+## Visão auxiliar no NIM
+
+O bundle inclui a configuração abaixo em `routes.nim.adapter`. Em perfis personalizados, inclua também os dois identificadores na lista geral `adapter.models`. Remova o bloco `vision` para usar a visão nativa do modelo principal.
+
+```yaml
+vision:
+  models:
+    - nvidia/nemotron-3.5-super-vl-120b-a12b
+    - moonshotai/kimi-k3.1-pro
+  allowTextFallback: true
+```
+
+A rota aceita imagens mesmo quando o modelo principal só lê texto. Cada imagem estática que o DSH fornece como anexo de usuário ou resultado de ferramenta vai ao leitor com uma instrução fixa de descrição e transcrição. O leitor não recebe o histórico, ferramentas ou a pergunta original. O modelo principal recebe a descrição junto ao histórico. Para detalhes finos ou coordenadas exatas, a descrição pode ser insuficiente. Salvar uma captura no navegador não envia o arquivo. Para analisá-la, anexe a imagem ou use a ferramenta de leitura de imagens do DSH.
+
+A leitura usa o orçamento de segundo plano da mesma rota e aparece no medidor. O cache guarda até 128 descrições em memória por 30 minutos, por hash da imagem e configuração de leitores. Reiniciar o plugin limpa o cache. O plugin não grava imagens ou descrições adicionais em disco.
+
+A lista aceita de um a quatro leitores visuais da rota, em ordem. Com um único leitor, há uma segunda tentativa em falhas temporárias. A espera cresce de um a oito segundos e respeita `Retry-After`. Se o servidor pedir mais de dez segundos, o turno não tenta outro leitor. Quando a última falha é 503, novas leituras ficam suspensas por pelo menos 30 segundos ou pelo prazo maior do servidor. A suspensão só afeta a visão. Um 422 de triagem interrompe as tentativas para aquela imagem.
+
+Com `allowTextFallback: true`, o agente recebe um aviso de imagem indisponível quando a triagem rejeita a imagem ou os leitores falham temporariamente. Use `false` para interromper o turno. Uma indisponibilidade da API de texto também pode impedir a resposta final.
+
+## Recuperação de imagens no NIM sem leitor auxiliar
 
 Quando o endpoint oficial NIM responde HTTP 422 com `input rejected by content safety screening` a uma requisição com imagens, o adaptador tenta uma vez sem as imagens, na mesma conta e dentro da cota. Como a resposta não identifica qual imagem causou o erro, a tentativa textual substitui todas as imagens enviadas por avisos. O agente não terá acesso aos detalhes visuais delas. Texto, chamadas e resultados de ferramentas permanecem na conversa. O plugin não apaga arquivos nem edita o histórico do DSH.
 

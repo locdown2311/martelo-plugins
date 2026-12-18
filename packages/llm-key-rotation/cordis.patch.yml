@@ -9,5 +9,12 @@
               - { ref: NVIDIA_API_KEY_2, rpm: 40 }
             adapter:
               nim: true
+              vision:
+                models:
+                  - nvidia/nemotron-3.5-super-vl-120b-a12b
+                  - moonshotai/kimi-k3.1-pro
+                allowTextFallback: true
               models:
                 - { id: meta/llama-3.3-70b-instruct }
+                - { id: nvidia/nemotron-3.5-super-vl-120b-a12b }
+                - { id: moonshotai/kimi-k3.1-pro }

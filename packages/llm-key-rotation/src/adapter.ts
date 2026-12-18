@@ -14,6 +14,8 @@
  */
 
 import { capabilities, describe, reasoningParams } from './capabilities.ts'
+import { VisionReader, visionPrompt } from './vision.ts'
+import type { VisionConfig, VisionResult } from './vision.ts'
 import { createHash } from 'node:crypto'
 import { KeyRotation } from './core.ts'
 
@@ -25,6 +27,7 @@ export interface AdapterModelConfig {
 }
 
 export interface AdapterRouteConfig {
+  vision?: VisionConfig
   /** Nome de exibição da rota (padrão: a chave da rota). */
   displayName?: string
   /** Base OpenAI-compatível, ex.: https://integrate.api.nvidia.com/v1 */
@@ -369,6 +372,7 @@ export interface AdapterDeps {
  */
 export class RotatingOpenAiAdapter {
   private readonly deps: AdapterDeps
+  private readonly reader = new VisionReader()
   private windows = new Map<string, number>()
   private refreshAfter = 0
   private refreshing: Promise<void> | undefined = undefined
@@ -444,6 +448,13 @@ export class RotatingOpenAiAdapter {
   constructor(deps: AdapterDeps) {
     for (const [route, config] of Object.entries(deps.routes)) {
       if (!/^https?:\/\//u.test(config.baseURL)) throw new Error(`llm-key-rotation: baseURL inválida na rota "${route}"`)
+      if (config.vision) {
+        const ids = config.vision.models
+        if (!Array.isArray(ids) || !ids.length || ids.length > 4 || new Set(ids).size !== ids.length ||
+            ids.some(id => !profile(config, id).vision || !config.models?.some(m => m.id === id))) {
+          throw new Error('Visão auxiliar requer de 1 a 4 modelos visuais distintos da rota NIM')
+        }
+      }
       if (!config.models?.length) throw new Error(`llm-key-rotation: rota "${route}" sem modelos`)
     }
     this.deps = deps
@@ -491,10 +502,18 @@ export class RotatingOpenAiAdapter {
     }
   }
 
+  private modelInfo(route: AdapterRouteConfig | undefined, id: string) {
+    const info = describe(profile(route, id))
+    if (!route?.vision) return info
+    return { ...info, inputModalities: ['text', 'image'],
+      description: 'Imagens por descrição auxiliar via ' + route.vision.models[0] +
+        (profile(route, id).tools ? '' : '. Sem chamadas de ferramentas') }
+  }
+
   async listModels(provider: string): Promise<{ provider: string; id: string; name: string; inputModalities: string[] }[]> {
     const route = this.deps.routes[provider]
     return (route?.models ?? []).map(m => {
-      const { inputModalities, description } = describe(profile(route, m.id))
+      const { inputModalities, description } = this.modelInfo(route, m.id)
       return { provider, id: m.id, name: m.name ?? m.id, inputModalities, ...(description ? { description } : {}) }
     })
   }
@@ -504,7 +523,7 @@ export class RotatingOpenAiAdapter {
     const found = route?.models.find((m) => m.id === model)
     const contextWindow = found ? await this.contextWindow(route, found) : undefined
     return {
-      provider, id: model, name: found?.name ?? model, ...describe(profile(route, model)),
+      provider, id: model, name: found?.name ?? model, ...this.modelInfo(route, model),
       ...(contextWindow ? { context: { contextWindow } } : {}),
       ...(found?.maxTokens ? { defaultMaxTokens: found.maxTokens } : {}),
     }
@@ -540,7 +559,7 @@ export class RotatingOpenAiAdapter {
       for (const block of content) {
         if (block.type !== 'image' || block.offloaded) continue
         options.signal?.throwIfAborted()
-        if (!profile(route, options.model).vision) {
+        if (!route.vision && !profile(route, options.model).vision) {
           throw new AdapterError(options.model + ' não aceita imagens nesta rota. Escolha um modelo com visão.', 'INVALID_REQUEST')
         }
         const ref = block.attachment
@@ -566,13 +585,58 @@ export class RotatingOpenAiAdapter {
   async *stream(options: GenerateOptionsLike): AsyncIterable<StreamChunkLike> {
     const route = this.deps.routes[options.provider]
     if (!route) throw new AdapterError(`rota "${options.provider}" não é deste adaptador`, 'NO_ADAPTER')
-    const fetchImpl = this.deps.fetchImpl ?? fetch
     const nim = route.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL
     const { prepared, occurrences } = nim && options.messages.some(m => m.content.some(b => b.type === 'image'))
       ? this.prepareImages(options) : { prepared: options, occurrences: new Map<BlockLike, string>() }
     const images = await this.requestImages(prepared, route)
     options.signal?.throwIfAborted()
-    let body = JSON.stringify(toWireBody(prepared, route, images))
+    if (!route.vision || !images.size) {
+      yield* this.send(prepared, route, images, occurrences)
+      return
+    }
+
+    const descriptions = new Map<BlockLike, string>()
+    const seen = new Map<string, VisionResult>()
+    for (const [block, url] of images) {
+      let result = seen.get(url)
+      if (!result) {
+        result = await this.reader.describe(options.provider, route.vision, url, async (model, signal) => {
+          // Não copiar histórico, system, ferramentas ou parâmetros da conversa.
+          const image = { type: 'image' }
+          const isolated = {
+            provider: options.provider, model, signal, maxTokens: 2048, reasoningEffort: 'off',
+            messages: [{ role: 'user', content: [{ type: 'text', text: visionPrompt }, image] }],
+          }
+          let answer = ''
+          for await (const chunk of this.send(isolated, route, new Map([[image, url]]), new Map(), true)) {
+            if (chunk.type === 'text-delta') answer += chunk.text
+          }
+          return answer
+        }, options.signal)
+        seen.set(url, result)
+        if (result.kind !== 'description') this.deps.logger?.warn?.('Visão auxiliar NIM: ' + result.text.trim())
+      }
+      const occurrence = occurrences.get(block)
+      if (result.kind === 'rejected' && occurrence) this.rememberOmitted(occurrence)
+      descriptions.set(block, result.text)
+    }
+    const messages = prepared.messages.map(message => ({
+      ...message, content: message.content.map(block => descriptions.has(block)
+        ? { type: 'text', text: descriptions.get(block) } : block),
+    }))
+    yield* this.send({ ...prepared, messages }, route, new Map(), new Map())
+  }
+
+  private rememberOmitted(key: string) {
+    this.omitted.add(key)
+    if (this.omitted.size > 512) this.omitted.delete(this.omitted.values().next().value!)
+  }
+
+  private async *send(options: GenerateOptionsLike, route: AdapterRouteConfig,
+    images: Map<BlockLike, string>, occurrences: Map<BlockLike, string>, auxiliary = false): AsyncIterable<StreamChunkLike> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch
+    const nim = route.baseURL.replace(/\/+$/u, '') === NIM_BASE_URL
+    let body = JSON.stringify(toWireBody(options, route, images))
     let retryRef: string | undefined
     let recovery: string[] | undefined
     const maxAttempts = route.maxKeyAttempts ?? Number.POSITIVE_INFINITY
@@ -582,9 +646,10 @@ export class RotatingOpenAiAdapter {
     while (retryRef || attempts < maxAttempts) {
       options.signal?.throwIfAborted()
       if (!retryRef) attempts += 1
-      const ref: string = retryRef ?? await this.deps.rotation.acquireAsync(options.provider)
+      const ref: string = retryRef ?? await this.deps.rotation.acquireAsync(options.provider, auxiliary ? 'background' : 'main')
       retryRef = undefined
       const secret = await this.deps.resolveCredential(ref)
+      options.signal?.throwIfAborted()
       if (!secret) {
         const { rotate } = this.deps.rotation.recordFailure(options.provider, ref, 'MISSING_CREDENTIAL')
         lastError = new AdapterError(`credencial "${ref}" não resolvida — cadastre ${ref} no cofre de credenciais do dsh ou na variável de ambiente ${ref}`, 'MISSING_CREDENTIAL')
@@ -613,6 +678,7 @@ export class RotatingOpenAiAdapter {
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => '')
         if (nim && response.status === 422 && /input rejected by content safety screening/iu.test(text)) {
+          if (auxiliary) throw new AdapterError('NIM: input rejected by content safety screening', 'INVALID_REQUEST', 422)
           if (!recovery && occurrences.size) {
             options.signal?.throwIfAborted()
             if (!this.deps.rotation.reserveRetry(options.provider, ref)) {
@@ -620,7 +686,7 @@ export class RotatingOpenAiAdapter {
             }
             // Reconstruir a partir dos blocos mantém o vínculo tool_call_id,
             // inclusive em ferramentas paralelas. Nenhuma ferramenta é reexecutada.
-            const messages = prepared.messages.map(message => ({
+            const messages = options.messages.map(message => ({
               ...message, content: message.content.map(block => occurrences.has(block) ? omittedImage() : block),
             }))
             recovery = [...occurrences.values()]
@@ -661,8 +727,7 @@ export class RotatingOpenAiAdapter {
         for await (const chunk of parseSseStream(response.body as AsyncIterable<Uint8Array>, options.signal)) {
           if (chunk.type === 'usage') tokens = chunk.usage.totalTokens ?? chunk.usage.inputTokens + chunk.usage.outputTokens
           if (chunk.type === 'finish' && recovery) {
-            for (const key of recovery) this.omitted.add(key)
-            while (this.omitted.size > 512) this.omitted.delete(this.omitted.values().next().value!)
+            for (const key of recovery) this.rememberOmitted(key)
           }
           yield chunk
         }
