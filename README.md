@@ -9,8 +9,9 @@ fork continua sincronizável com o upstream, que está em developer preview.
 |---|---|---|
 | [`@martelo/dsh-llm-key-rotation`](packages/llm-key-rotation) | Rotação de chaves entre contas no caminho real: adaptador OpenAI-compatível próprio (NIM e derivados), rodízio por disparo, teto 40/min por chave, fila, troca em 429, medidor somando tudo | adaptador em `ctx.llm` + `agent/request-error` |
 | [`@martelo/dsh-browser-interno`](packages/browser-interno) | Navegador interno com painel ao vivo: Chromium/Edge próprio, perfil persistente, aba por conversa, ferramentas `browser_*`, screencast + "assumir o mouse" | `ctx.browserUse` (costura vendorizada `@martelo/dsh-browser-use-seam`, incluída no bundle)  + `ctx.tools` + aba React no slot `conversation.view` |
+| [`@martelo/dsh-web-search`](packages/web-search) | Pesquisa sem chave via Bing RSS, DuckDuckGo HTML e SearXNG opcional | Provedor **Martelo Web** do serviço `ctx.web` |
 
-**[Novidades da versão 0.3.17 e orientações de atualização](CHANGELOG.md)**
+**[Novidades da versão 0.3.18 e orientações de atualização](CHANGELOG.md)**
 
 ## Instalar no dsh
 
@@ -21,11 +22,13 @@ https://github.com/locdown2311/martelo-plugins
 ```
 
 A raiz é um bundle (`dsh.bundle` no `package.json` + `cordis.patch.yml`)
-que monta os dois plugins de uma vez, já com configuração padrão. Cada
+que monta os três plugins de uma vez, já com configuração padrão. Cada
 pacote em `packages/*` também é bundle próprio, instalável separado pelo
 subdiretório (`.../martelo-plugins#path:packages/llm-key-rotation`).
 
-Depois de instalar, cadastre as chaves de cada conta no cofre ou ambiente
+Para pesquisar sem a API DeepSeek, abra **Plug-ins → Web search and fetch** e selecione **Martelo Web** na pesquisa e **HTTP** na leitura de URLs. Salve a seleção. O [guia de pesquisa](packages/web-search/README.md) explica os serviços públicos e a opção de instância própria.
+
+Para usar a rotação NVIDIA, cadastre as chaves de cada conta no cofre ou ambiente
 do Harness. O bundle usa as referências `NVIDIA_API_KEY_1`, `NVIDIA_API_KEY_2`
 e `NVIDIA_API_KEY_3`. Ajuste a lista `keys` da rota `nim` às contas disponíveis.
 Consulte o [guia de modelos](packages/llm-key-rotation/README.md) para configurar

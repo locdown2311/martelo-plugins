@@ -1,0 +1,16 @@
+{
+  "name": "@martelo/dsh-web-search",
+  "version": "0.3.18",
+  "description": "Pesquisa web Martelo sem chave, via Bing RSS, DuckDuckGo HTML ou SearXNG.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22", "dsh": "^0.3.0-rc.3" },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "src", "cordis.patch.yml", "README.md"],
+  "dsh": { "bundle": { "patch": ["./cordis.patch.yml"] } }
+}

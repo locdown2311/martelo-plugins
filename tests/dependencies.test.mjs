@@ -16,6 +16,7 @@ const manifests = [
   'packages/llm-key-rotation/package.json',
   'packages/browser-use-seam/package.json',
   'packages/browser-interno/package.json',
+  'packages/web-search/package.json',
 ]
 
 for (const rel of manifests) {
@@ -39,7 +40,7 @@ for (const rel of manifests) {
 }
 
 test('patches só referenciam pacotes @martelo internos', () => {
-  for (const rel of ['cordis.patch.yml', 'packages/llm-key-rotation/cordis.patch.yml', 'packages/browser-use-seam/cordis.patch.yml', 'packages/browser-interno/cordis.patch.yml']) {
+  for (const rel of ['cordis.patch.yml', 'packages/llm-key-rotation/cordis.patch.yml', 'packages/browser-use-seam/cordis.patch.yml', 'packages/browser-interno/cordis.patch.yml', 'packages/web-search/cordis.patch.yml']) {
     const rows = readFileSync(join(root, rel), 'utf8')
     for (const [, name] of rows.matchAll(/name: '([^']+)'/g)) {
       assert.ok(name.startsWith('@martelo/'), `${rel}: row ${name} não é pacote interno`)

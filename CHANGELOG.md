@@ -1,5 +1,10 @@
 # Histórico de versões
 
+## 0.3.18 — 18/12/2026
+
+- Novo [Martelo Web](packages/web-search/README.md) para o seletor oficial de pesquisa do DSH. A busca usa Bing RSS e DuckDuckGo HTML sem chave ou uma instância própria do SearXNG.
+- O bundle inclui o provedor. A seleção é manual e o plugin também pode ser instalado separadamente. A rotação de chaves e os plugins existentes continuam na versão 0.3.17.
+
 ## [0.3.17](https://github.com/locdown2311/martelo-plugins/compare/v0.3.16...v0.3.17) — 18/12/2026
 
 - O adaptador informa ao DSH as leituras e gravações de cache que a API reporta, sem duplicar tokens de entrada. A rotação de chaves permanece inalterada.

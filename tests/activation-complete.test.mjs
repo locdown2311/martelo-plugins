@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as rotation from '../packages/llm-key-rotation/lib/index.js'
 import * as browser from '../packages/browser-interno/lib/index.js'
+import * as search from '../packages/web-search/lib/index.js'
 import * as seam from '../packages/browser-use-seam/lib/index.js'
 
 const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
@@ -22,13 +23,14 @@ const PROVIDES = {
   '@martelo/dsh-browser-interno': ['marteloBrowserInterno', 'marteloBrowserPanel'],
 }
 const INJECTS = {
+  '@martelo/dsh-web-search': search.inject,
   '@martelo/dsh-browser-use-seam': seam.inject,
   '@martelo/dsh-llm-key-rotation': rotation.inject,
   '@martelo/dsh-browser-interno': browser.inject,
 }
 // Perfil web padrão (packages/bundle/base + web-app do fork): dsh-llm,
 // dsh-tools, dsh-credentials-local, dsh-client-ui-slots. Sem browserUse.
-const PROFILE = ['llm', 'tools', 'credentials', 'slots']
+const PROFILE = ['llm', 'tools', 'credentials', 'slots', 'web']
 
 test('bundle inclui a costura vendorizada antes do provedor', () => {
   const seam = rows.findIndex(r => r.name === '@martelo/dsh-browser-use-seam')

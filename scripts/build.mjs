@@ -7,7 +7,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
+for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno', 'web-search']) {
   const src = join(root, 'packages', pkg, 'src')
   const lib = join(root, 'packages', pkg, 'lib')
   rmSync(lib, { recursive: true, force: true })
@@ -19,7 +19,7 @@ for (const pkg of ['llm-key-rotation', 'browser-use-seam', 'browser-interno']) {
     const js = stripTypeScriptTypes(code).replace(/(from\s+['"][^'"]+)\.ts(['"])/g, '$1.js$2')
     const out = join(lib, relative(src, join(src, file)).replace(/\.ts$/, '.js'))
     mkdirSync(dirname(out), { recursive: true })
-    const trim = pkg === 'browser-interno' || (pkg === 'llm-key-rotation' && file !== 'core.ts')
+    const trim = pkg === 'web-search' || pkg === 'browser-interno' || (pkg === 'llm-key-rotation' && file !== 'core.ts')
     writeFileSync(out, trim ? js.replace(/[ \t]+$/gm, '') : js)
   }
   console.log(`lib gerado: packages/${pkg}/lib`)

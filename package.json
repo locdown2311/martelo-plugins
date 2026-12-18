@@ -8,10 +8,10 @@
   "name": "martelo-plugins",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-use-seam/tests/*.test.ts packages/browser-interno/tests/*.test.ts tests/*.test.mjs"
+    "test": "node --test packages/llm-key-rotation/tests/*.test.ts packages/browser-use-seam/tests/*.test.ts packages/browser-interno/tests/*.test.ts packages/web-search/tests/*.test.ts tests/*.test.mjs"
   },
   "type": "module",
-  "version": "0.3.17",
+  "version": "0.3.18",
   "workspaces": [
     "packages/*"
   ],
@@ -27,9 +27,11 @@
     "packages/llm-key-rotation",
     "packages/browser-use-seam",
     "packages/browser-interno",
+    "packages/web-search",
     "README.md"
   ],
   "dependencies": {
+    "@martelo/dsh-web-search": "file:packages/web-search",
     "@martelo/dsh-llm-key-rotation": "file:packages/llm-key-rotation",
     "@martelo/dsh-browser-use-seam": "file:packages/browser-use-seam",
     "@martelo/dsh-browser-interno": "file:packages/browser-interno"

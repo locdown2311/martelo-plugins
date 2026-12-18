@@ -1,4 +1,4 @@
-# Bundle martelo-plugins: monta os dois plugins. Edite as referências de
+# Bundle martelo-plugins: monta os três plugins. Edite as referências de
 # credencial e os modelos; segredo nunca vai neste arquivo.
 - insert:
     - id: martelo-llm-key-rotation
@@ -42,3 +42,5 @@
       config:
         headless: true
         idleTimeoutMs: 300000
+    - id: martelo-web-search
+      name: '@martelo/dsh-web-search'

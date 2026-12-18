@@ -1,0 +1,3 @@
+- insert:
+    - id: martelo-web-search
+      name: '@martelo/dsh-web-search'
